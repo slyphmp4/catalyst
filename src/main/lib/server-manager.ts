@@ -296,19 +296,19 @@ async function getVanillaDownloadUrl(version: string): Promise<FrameworkDownload
 }
 
 async function getFabricDownloadUrl(version: string): Promise<FrameworkDownloadResult> {
-  // Get the latest stable Fabric loader version
-  const loaderRes = await fetch(`${FABRIC_META_URL}/versions/loader`);
+  // Resolve a stable loader for the selected Minecraft release, not the global list.
+  const loaderRes = await fetch(`${FABRIC_META_URL}/versions/loader/${encodeURIComponent(version)}`, { signal: AbortSignal.timeout(10000) });
   if (!loaderRes.ok) {
     throw new Error(`Failed to fetch Fabric loader versions: ${loaderRes.status}`);
   }
-  const loaders = (await loaderRes.json()) as Array<{ version: string; stable: boolean }>;
-  const stableLoader = loaders.find((l) => l.stable);
+  const loaders = (await loaderRes.json()) as Array<{ loader: { version: string; stable: boolean } }>;
+  const stableLoader = loaders.find((entry) => entry.loader?.stable === true)?.loader;
   if (!stableLoader) {
     throw new Error("No stable Fabric loader found");
   }
 
   // Get the latest installer version
-  const installerRes = await fetch(`${FABRIC_META_URL}/versions/installer`);
+  const installerRes = await fetch(`${FABRIC_META_URL}/versions/installer`, { signal: AbortSignal.timeout(10000) });
   if (!installerRes.ok) {
     throw new Error(`Failed to fetch Fabric installer versions: ${installerRes.status}`);
   }
@@ -319,7 +319,7 @@ async function getFabricDownloadUrl(version: string): Promise<FrameworkDownloadR
   }
 
   // Use the server launcher endpoint which is a single downloadable JAR
-  const url = `${FABRIC_META_URL}/versions/loader/${version}/${stableLoader.version}/${stableInstaller.version}/server/jar`;
+  const url = `${FABRIC_META_URL}/versions/loader/${encodeURIComponent(version)}/${encodeURIComponent(stableLoader.version)}/${encodeURIComponent(stableInstaller.version)}/server/jar`;
   return {
     url,
     filename: `fabric-server-mc.${version}-loader.${stableLoader.version}-launcher.${stableInstaller.version}.jar`,

@@ -88,6 +88,7 @@ declare global {
       applyAiAssistantAction: ApplyAiAssistantActionFn;
       onWindowStateChanged: OnWindowStateChangedFn;
       onResizeStep: OnResizeStepFn;
+      listServerVersions: (platform: string) => Promise<import("@shared/types").ServerVersionCatalog>;
       createServer: CreateServerFn;
       getServers: GetServersFn;
       getServer: GetServerFn;

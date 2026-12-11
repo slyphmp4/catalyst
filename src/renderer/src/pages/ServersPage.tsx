@@ -46,25 +46,6 @@ import { useServerStore } from "@/stores/serverStore"
 const ITEMS_PER_PAGE = 20
 const EASE = [0.22, 1, 0.36, 1] as const
 
-const CALENDAR_MC_VERSIONS = ["26.2", "26.1.1", "26.1"]
-
-// Paper, Purpur, and Vanilla publish the new calendar releases. Fabric stays on its supported legacy list.
-const LEGACY_MC_VERSIONS = [
-    "1.21.11", "1.21.10", "1.21.9", "1.21.8", "1.21.7",
-    "1.21.6", "1.21.5", "1.21.4", "1.21.3", "1.21.1", "1.21",
-    "1.20.6", "1.20.5", "1.20.4", "1.20.2", "1.20.1", "1.20",
-    "1.19.4", "1.19.3", "1.19.2", "1.19.1", "1.19",
-    "1.18.2", "1.18.1", "1.18",
-    "1.17.1", "1.17",
-    "1.16.5", "1.16.4", "1.16.3", "1.16.2", "1.16.1",
-    "1.15.2", "1.15.1", "1.15",
-    "1.14.4", "1.14.3", "1.14.2", "1.14.1", "1.14",
-    "1.13.2", "1.13.1", "1.13",
-    "1.12.2", "1.12.1", "1.12",
-    "1.11.2", "1.10.2", "1.9.4", "1.8.8", "1.7.10",
-]
-
-const DEFAULT_MC_VERSION = LEGACY_MC_VERSIONS[0]
 const STATUS_LABEL: Record<ServerRecord["status"], string> = {
     Starting: "Starting",
     Online: "Online",
@@ -161,18 +142,39 @@ export function ServersPage() {
 
     // Form state
     const [newServerName, setNewServerName] = useState("")
-    const [version, setVersion] = useState(DEFAULT_MC_VERSION)
+    const [selectedVersion, setVersion] = useState("")
+    const [versionCatalog, setVersionCatalog] = useState<{ platform: string; versions: string[]; stale: boolean; error?: string } | null>(null)
+    const [catalogRetry, setCatalogRetry] = useState(0)
     const [framework, setFramework] = useState("Paper")
     const [ramOption, setRamOption] = useState("4096")
     const [customRamMB, setCustomRamMB] = useState("")
     const [maxRamMB, setMaxRamMB] = useState(16384)
 
-    const availableVersions =
-        framework === "Fabric" ? LEGACY_MC_VERSIONS : [...CALENDAR_MC_VERSIONS, ...LEGACY_MC_VERSIONS]
+    const currentCatalog = versionCatalog?.platform === framework ? versionCatalog : null
+    const availableVersions = currentCatalog?.versions ?? []
+    const version = availableVersions.includes(selectedVersion) ? selectedVersion : availableVersions[0] ?? ""
+    const loadingVersions = !currentCatalog
     const handleFrameworkChange = (nextFramework: string) => {
         setFramework(nextFramework)
-        setVersion(nextFramework === "Fabric" ? DEFAULT_MC_VERSION : CALENDAR_MC_VERSIONS[0])
+        setVersion("")
+        setVersionCatalog(null)
     }
+    useEffect(() => {
+        if (!showCreateForm) return
+        let cancelled = false
+        void (async () => {
+            try {
+                const catalog = await window.context.listServerVersions(framework)
+                if (!cancelled) setVersionCatalog({ platform: framework, ...catalog })
+            } catch (error) {
+                if (!cancelled) setVersionCatalog({
+                    platform: framework, versions: [], stale: false,
+                    error: error instanceof Error ? error.message : "Version catalog unavailable",
+                })
+            }
+        })()
+        return () => { cancelled = true }
+    }, [framework, showCreateForm, catalogRetry])
     const effectiveRamMB = ramOption === "custom"
         ? parseInt(customRamMB, 10) || 0
         : parseInt(ramOption, 10)
@@ -200,7 +202,7 @@ export function ServersPage() {
 
     const handleCreateServer = async () => {
         if (!newServerName.trim()) return
-        if (effectiveRamMB < 512) return
+        if (effectiveRamMB < 512 || loadingVersions || !version) return
 
         setIsCreating(true)
         isCreatingRef.current = true
@@ -222,7 +224,8 @@ export function ServersPage() {
         if (result.success && result.server) {
             await refresh()
             setNewServerName("")
-            setVersion(DEFAULT_MC_VERSION)
+            setVersion("")
+            setVersionCatalog(null)
             setFramework("Paper")
             setRamOption("4096")
             setCustomRamMB("")
@@ -430,9 +433,9 @@ export function ServersPage() {
                                 <div className="grid grid-cols-2 gap-3">
                                     <div className="grid gap-2">
                                         <FieldLabel>Version</FieldLabel>
-                                        <Select value={version} onValueChange={setVersion} disabled={isCreating}>
+                                        <Select value={version} onValueChange={setVersion} disabled={isCreating || loadingVersions || !availableVersions.length}>
                                             <SelectTrigger>
-                                                <SelectValue />
+                                                <SelectValue placeholder={loadingVersions ? "Loading versions..." : "No versions available"} />
                                             </SelectTrigger>
                                             <SelectContent className="max-h-60">
                                                 {availableVersions.map((v) => (
@@ -456,6 +459,13 @@ export function ServersPage() {
                                         </Select>
                                     </div>
                                 </div>
+                                {currentCatalog?.error && (
+                                    <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                                        <span>Could not load versions. Check your connection.</span>
+                                        <Button variant="ghost" size="sm" onClick={() => { setVersionCatalog(null); setCatalogRetry(n => n + 1) }}>Retry</Button>
+                                    </div>
+                                )}
+                                {currentCatalog?.stale && <p className="text-xs text-muted-foreground">Showing cached versions; the provider is unavailable.</p>}
                                 <div className="grid gap-2">
                                     <FieldLabel>RAM</FieldLabel>
                                     <Select value={ramOption} onValueChange={setRamOption} disabled={isCreating}>
@@ -540,7 +550,7 @@ export function ServersPage() {
                                 <div className="flex gap-3">
                                     <Button
                                         onClick={handleCreateServer}
-                                        disabled={isCreating || !newServerName.trim() || effectiveRamMB < 512}
+                                        disabled={isCreating || loadingVersions || !version || !newServerName.trim() || effectiveRamMB < 512}
                                     >
                                         {isCreating ? <Spinner className="mr-1" /> : <Plus className="h-4 w-4" />}
                                         {isCreating ? "Creating server..." : "Create server"}
