@@ -21,6 +21,8 @@ import {
   isPathWithin,
   resolveSafeServerPath,
   renameWithoutOverwrite,
+  assertRegularServerFile,
+  copyWithoutOverwrite,
   sanitizeDownloadFileName,
 } from "./safety";
 
@@ -1176,7 +1178,10 @@ export async function listServerFiles(
       const fullPath = path.join(targetPath, entry.name);
       try {
         const stat = await fs.lstat(fullPath);
-        if (stat.isSymbolicLink()) continue;
+        if (stat.isSymbolicLink() || (!stat.isDirectory() && !stat.isFile()) ||
+            (stat.isFile() && stat.nlink > 1)) continue;
+        // A filename that cannot be opened safely must not appear as an actionable entry.
+        sanitizeDownloadFileName(entry.name);
         result.push({
           name: entry.name,
           isDirectory: entry.isDirectory(),
@@ -1216,10 +1221,7 @@ export async function readServerFile(
   }
 
   try {
-    const stat = await fs.lstat(targetPath);
-    if (!stat.isFile() || stat.isSymbolicLink()) {
-      return { success: false, error: "Cannot read a non-regular file" };
-    }
+    const stat = await assertRegularServerFile(targetPath);
     if (stat.size > MAX_FILE_READ_SIZE) {
       return { success: false, error: "File too large to edit (> 2 MB)" };
     }
@@ -1252,10 +1254,7 @@ export async function writeServerFile(
       return { success: false, error: "File too large to edit (> 2 MB)" };
     }
     try {
-      const stat = await fs.lstat(targetPath);
-      if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink > 1) {
-        return { success: false, error: "Cannot edit a non-regular or multiply-linked file" };
-      }
+      await assertRegularServerFile(targetPath);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
@@ -1367,33 +1366,7 @@ export async function copyServerFile(
     }
 
     try {
-        // Never merge a copy into an existing directory or overwrite a file.
-        try {
-            await fs.lstat(destPath);
-            return { success: false, error: "Destination already exists" };
-        } catch (error) {
-            if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-        }
-        const stat = await fs.lstat(sourcePath);
-        if (stat.isSymbolicLink()) throw new Error("Cannot copy symbolic links or junctions");
-        if (stat.isDirectory()) {
-             await fs.cp(sourcePath, destPath, {
-                 recursive: true,
-                 force: false,
-                 errorOnExist: true,
-                 filter: async (source) => {
-                     const entry = await fs.lstat(source);
-                     if (entry.isSymbolicLink() || (!entry.isFile() && !entry.isDirectory())) {
-                         throw new Error("Cannot copy symbolic links or special files");
-                     }
-                     return true;
-                 },
-             });
-        } else if (stat.isFile()) {
-             await fs.copyFile(sourcePath, destPath, fs.constants.COPYFILE_EXCL);
-        } else {
-             throw new Error("Cannot copy a special file");
-        }
+        await copyWithoutOverwrite(sourcePath, destPath);
         return { success: true };
     } catch (err) {
         const msg = err instanceof Error ? err.message : "Unknown error";
