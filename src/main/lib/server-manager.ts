@@ -770,8 +770,8 @@ export async function createServer(
 
     // 2.5: Ensure Java is installed now (so we don't wait at first boot)
     sendProgress({ stage: "setup-java", message: `Checking required Java version...`, percent: 12 });
-    const javaVersion = getRequiredJavaVersion(params.version);
     try {
+        const javaVersion = await getRequiredJavaVersion(params.version);
         await ensureJavaInstalled(javaVersion, (stage, percent, downloaded, total) => {
             // Map Java setup to 12% - 20% range
             const overallPercent = 12 + (percent * 0.08);
