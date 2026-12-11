@@ -434,7 +434,7 @@ export async function startServer(
     let javaExecutable = server.javaPath;
     
     if (!javaExecutable) {
-      const requiredVersion = getRequiredJavaVersion(server.version);
+      const requiredVersion = await getRequiredJavaVersion(server.version);
       sendConsoleLine(mainWindow, serverId, `Checking Java ${requiredVersion} runtime...`, "system");
       try {
         javaExecutable = await ensureJavaInstalled(requiredVersion);
