@@ -6,11 +6,32 @@ import { Readable, Transform } from "stream";
 import { pipeline } from "stream/promises";
 
 import { isPathWithin, sanitizeDownloadFileName } from "./safety";
+import { AddonChange, commitAddonChanges, ensureAddonDirectory } from "./addon-transaction";
 
 const MODRINTH_API_BASE = "https://api.modrinth.com/v2";
 const META_DIR_NAME = ".catalyst";
 const MANIFEST_NAME = "modrinth.json";
 const MODRINTH_CACHE_TTL_MS = 5 * 60 * 1000;
+const activeMutations = new Set<string>();
+
+function reserveMutation(serverPath: string): (() => void) | null {
+  const key = path.resolve(serverPath);
+  const normalized = process.platform === "win32" || process.platform === "darwin" ? key.toLowerCase() : key;
+  if (activeMutations.has(normalized)) return null;
+  activeMutations.add(normalized);
+  return () => { activeMutations.delete(normalized); };
+}
+
+async function createTransactionDir(serverPath: string): Promise<string> {
+  await ensureAddonDirectory(serverPath);
+  const meta = path.join(serverPath, META_DIR_NAME);
+  await ensureAddonDirectory(meta);
+  return fs.mkdtemp(path.join(meta, "addon-transaction-"));
+}
+
+async function cleanupTransaction(dir: string | undefined, preserve: boolean): Promise<void> {
+  if (dir && !preserve) await fs.rm(dir, { recursive: true, force: true }).catch(console.warn);
+}
 
 export type ModrinthProjectType = "plugin" | "mod";
 
@@ -339,9 +360,15 @@ async function readManifest(serverPath: string): Promise<ModrinthInstallEntry[]>
   const manifestPath = getManifestPath(serverPath);
   try {
     const content = await fs.readFile(manifestPath, "utf-8");
-    return JSON.parse(content) as ModrinthInstallEntry[];
-  } catch {
-    return [];
+    const entries = JSON.parse(content) as ModrinthInstallEntry[];
+    if (!Array.isArray(entries) || entries.some(entry => !entry || typeof entry.projectId !== "string" ||
+        typeof entry.fileName !== "string" || !["mod", "plugin"].includes(entry.projectType))) {
+      throw new Error("Invalid Modrinth manifest");
+    }
+    return entries;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
   }
 }
 
@@ -351,8 +378,14 @@ async function writeManifest(
 ): Promise<void> {
   const manifestPath = getManifestPath(serverPath);
   const metaDir = path.dirname(manifestPath);
-  await fs.mkdir(metaDir, { recursive: true });
-  await fs.writeFile(manifestPath, JSON.stringify(entries, null, 2), "utf-8");
+  await ensureAddonDirectory(metaDir);
+  const temporary = path.join(metaDir, ".manifest-" + crypto.randomUUID() + ".tmp");
+  try {
+    await fs.writeFile(temporary, JSON.stringify(entries, null, 2), { encoding: "utf-8", flag: "wx" });
+    await fs.rename(temporary, manifestPath);
+  } finally {
+    await fs.rm(temporary, { force: true }).catch(console.warn);
+  }
 }
 
 function getInstallFolder(projectType: ModrinthProjectType): string {
@@ -510,9 +543,9 @@ async function getVersionById(
 }
 
 function verifyHash(actual: string, expected?: string): boolean {
-  if (!expected) return true;
+  if (expected === undefined) return true;
   const normalizedExpected = expected.trim().toLowerCase();
-  if (!normalizedExpected) return true;
+  if (!normalizedExpected) return false;
   return actual.toLowerCase() === normalizedExpected;
 }
 
@@ -526,6 +559,7 @@ async function downloadFile(
   }
 
   const res = await fetch(url);
+  if (res.url && new URL(res.url).protocol !== "https:") throw new Error("Unsafe download redirect");
   if (!res.ok) {
     throw new Error(`Download failed: ${res.status}`);
   }
@@ -547,7 +581,7 @@ async function downloadFile(
     await pipeline(
       Readable.fromWeb(res.body as any),
       hashStream,
-      createWriteStream(filePath)
+      createWriteStream(filePath, { flags: "wx" })
     );
 
     const sha1Ok = verifyHash(sha1?.digest("hex") ?? "", hashes?.sha1);
@@ -592,7 +626,9 @@ async function installVersionWithDependencies(
   request: ModrinthInstallRequest,
   version: ModrinthVersion,
   entries: ModrinthInstallEntry[],
-  visited: Set<string>
+  visited: Set<string>,
+  transactionDir: string,
+  changes: AddonChange[]
 ): Promise<ModrinthInstallEntry> {
   if (visited.has(request.projectId)) {
     const existing = entries.find((entry) => entry.projectId === request.projectId);
@@ -629,7 +665,9 @@ async function installVersionWithDependencies(
       },
       dependencyVersion,
       entries,
-      visited
+      visited,
+      transactionDir,
+      changes
     );
   }
 
@@ -639,16 +677,18 @@ async function installVersionWithDependencies(
   }
 
   const installDir = path.join(serverPath, getInstallFolder(request.projectType));
-  await fs.mkdir(installDir, { recursive: true });
+  await ensureAddonDirectory(installDir);
 
   const existing = entries.find((e) => e.projectId === request.projectId);
-  if (existing) {
-    const existingPath = getSafeInstallPath(installDir, existing.fileName).filePath;
-    await fs.rm(existingPath, { force: true });
-  }
-
+  if (existing && existing.projectType !== request.projectType) throw new Error("Add-on type mismatch");
   const target = getSafeInstallPath(installDir, file.filename);
-  await downloadFile(file.url, target.filePath, file.hashes);
+  const staged = path.join(transactionDir, "download-" + changes.length);
+  await downloadFile(file.url, staged, file.hashes);
+  changes.push({
+    previous: existing ? getSafeInstallPath(installDir, existing.fileName).filePath : undefined,
+    target: target.filePath,
+    staged,
+  });
 
   const entry: ModrinthInstallEntry = {
     projectId: request.projectId,
@@ -677,18 +717,29 @@ export async function installModrinthProject(
   serverPath: string,
   request: ModrinthInstallRequest
 ): Promise<ModrinthInstallResult> {
+  const release = reserveMutation(serverPath);
+  if (!release) return { success: false, error: "Another add-on operation is in progress" };
+  let transactionDir: string | undefined;
+  let preserve = false;
   try {
+    transactionDir = await createTransactionDir(serverPath);
     const version = request.versionId
       ? await getVersionById(request.projectId, request.versionId, request.loader, request.gameVersion)
       : await getLatestVersion(request.projectId, request.loader, request.gameVersion);
     const entries = await readManifest(serverPath);
-    const entry = await installVersionWithDependencies(serverPath, request, version, entries, new Set());
-    await writeManifest(serverPath, entries);
+    const changes: AddonChange[] = [];
+    const entry = await installVersionWithDependencies(serverPath, request, version, entries, new Set(), transactionDir, changes);
+    preserve = true;
+    await commitAddonChanges(changes, transactionDir, () => writeManifest(serverPath, entries));
+    preserve = false;
 
     return { success: true, entry };
   } catch (err) {
     const msg = err instanceof Error ? err.message : "Unknown error";
     return { success: false, error: msg };
+  } finally {
+    await cleanupTransaction(transactionDir, preserve);
+    release();
   }
 }
 
@@ -696,7 +747,12 @@ export async function updateModrinthInstall(
   serverPath: string,
   request: ModrinthInstallRequest
 ): Promise<ModrinthUpdateResult> {
+  const release = reserveMutation(serverPath);
+  if (!release) return { success: false, updated: false, error: "Another add-on operation is in progress" };
+  let transactionDir: string | undefined;
+  let preserve = false;
   try {
+    transactionDir = await createTransactionDir(serverPath);
     const entries = await readManifest(serverPath);
     const existing = entries.find((e) => e.projectId === request.projectId);
     if (!existing) {
@@ -713,19 +769,27 @@ export async function updateModrinthInstall(
       return { success: true, updated: false, entry: existing };
     }
 
+    const changes: AddonChange[] = [];
     const entry = await installVersionWithDependencies(
       serverPath,
-      { ...request, projectType: existing.projectType, title: existing.title, slug: existing.slug, iconUrl: existing.iconUrl },
+      { ...request, loader: request.loader ?? existing.loader, gameVersion: request.gameVersion ?? existing.gameVersion, projectType: existing.projectType, title: existing.title, slug: existing.slug, iconUrl: existing.iconUrl },
       version,
       entries,
-      new Set()
+      new Set(),
+      transactionDir,
+      changes
     );
-    await writeManifest(serverPath, entries);
+    preserve = true;
+    await commitAddonChanges(changes, transactionDir, () => writeManifest(serverPath, entries));
+    preserve = false;
 
     return { success: true, updated: true, entry };
   } catch (err) {
     const msg = err instanceof Error ? err.message : "Unknown error";
     return { success: false, updated: false, error: msg };
+  } finally {
+    await cleanupTransaction(transactionDir, preserve);
+    release();
   }
 }
 
@@ -733,21 +797,30 @@ export async function removeModrinthInstall(
   serverPath: string,
   projectId: string
 ): Promise<{ success: boolean; error?: string }> {
+  const release = reserveMutation(serverPath);
+  if (!release) return { success: false, error: "Another add-on operation is in progress" };
+  let transactionDir: string | undefined;
+  let preserve = false;
   try {
+    transactionDir = await createTransactionDir(serverPath);
     const entries = await readManifest(serverPath);
     const entry = entries.find((e) => e.projectId === projectId);
     if (!entry) return { success: true };
 
     const installDir = path.join(serverPath, getInstallFolder(entry.projectType));
+    await ensureAddonDirectory(installDir);
     const filePath = getSafeInstallPath(installDir, entry.fileName).filePath;
-    await fs.rm(filePath, { force: true });
-
     const updated = entries.filter((e) => e.projectId !== projectId);
-    await writeManifest(serverPath, updated);
+    preserve = true;
+    await commitAddonChanges([{ previous: filePath }], transactionDir, () => writeManifest(serverPath, updated));
+    preserve = false;
 
     return { success: true };
   } catch (err) {
     const msg = err instanceof Error ? err.message : "Unknown error";
     return { success: false, error: msg };
+  } finally {
+    await cleanupTransaction(transactionDir, preserve);
+    release();
   }
 }
