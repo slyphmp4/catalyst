@@ -1358,11 +1358,15 @@ export async function copyServerFile(
     }
 
     try {
-        // Recursive copy if it's a folder? cp is strictly experimental in Node 16.
-        // But many servers run newer Node. Electron typically runs newer Node.
-        // fs.cp is available since Node 16.7.0.
-        // Let's assume it works or use copyFile for files.
-        const stat = await fs.stat(sourcePath);
+        // Never merge a copy into an existing directory or overwrite a file.
+        try {
+            await fs.lstat(destPath);
+            return { success: false, error: "Destination already exists" };
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        }
+        const stat = await fs.lstat(sourcePath);
+        if (stat.isSymbolicLink()) throw new Error("Cannot copy symbolic links or junctions");
         if (stat.isDirectory()) {
              await fs.cp(sourcePath, destPath, {
                  recursive: true,
