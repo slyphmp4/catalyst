@@ -1,4 +1,6 @@
+// @vitest-environment node
 import path from "path";
+import fs from "fs/promises";
 import os from "os";
 import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "fs";
 
@@ -7,6 +9,7 @@ import { describe, expect, test } from "vitest";
 import {
   getSafeExternalUrl,
   resolveSafeServerPath,
+  renameWithoutOverwrite,
   sanitizeDownloadFileName,
   verifyBufferHash,
 } from "../../../main/lib/safety";
@@ -55,6 +58,36 @@ describe("main process safety helpers", () => {
       expect(() => resolveSafeServerPath(path.join(root, "linked"), "config.yml")).toThrow(/links|junctions/i);
       expect(resolveSafeServerPath(root, "new.yml")).toBe(path.join(root, "new.yml"));
     } finally { rmSync(temp, { recursive: true, force: true }); }
+  });
+
+  test("rejects a regular file as the server root", () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), "catalyst-root-"));
+    try {
+      const file = path.join(root, "not-a-directory");
+      writeFileSync(file, "data");
+      expect(() => resolveSafeServerPath(file, "", { allowRoot: true })).toThrow(/directory/i);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  test("renames files without overwriting existing files or directories", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "catalyst-rename-"));
+    try {
+      const source = path.join(root, "source.txt");
+      const existing = path.join(root, "existing.txt");
+      const directory = path.join(root, "directory");
+      const dest = path.join(root, "renamed.txt");
+      await fs.writeFile(source, "original");
+      await fs.writeFile(existing, "do not replace");
+      await fs.mkdir(directory);
+      await expect(renameWithoutOverwrite(source, existing)).rejects.toThrow("Destination already exists");
+      await expect(renameWithoutOverwrite(source, directory)).rejects.toThrow("Destination already exists");
+      expect(await fs.readFile(source, "utf8")).toBe("original");
+      expect(await fs.readFile(existing, "utf8")).toBe("do not replace");
+      await renameWithoutOverwrite(source, source);
+      await renameWithoutOverwrite(source, dest);
+      expect(await fs.readFile(dest, "utf8")).toBe("original");
+      await expect(fs.stat(source)).rejects.toMatchObject({code: "ENOENT"});
+    } finally { await fs.rm(root, { recursive: true, force: true }); }
   });
 
   test("accepts only plain download filenames", () => {

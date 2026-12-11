@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import path from "path";
 import { lstatSync } from "fs";
+import fs from "fs/promises";
 
 type HashAlgorithm = "sha1" | "sha256" | "sha512";
 
@@ -28,7 +29,7 @@ export function resolveSafeServerPath(
   relativePath: string,
   options: { allowRoot?: boolean } = {}
 ): string {
-  if (relativePath.includes("\0")) {
+  if (typeof relativePath !== "string" || relativePath.includes("\0")) {
     throw new Error("Invalid path");
   }
 
@@ -59,9 +60,11 @@ export function resolveSafeServerPath(
   for (const component of ["", ...descendants]) {
     if (component) current = path.join(current, component);
     try {
-      if (lstatSync(current).isSymbolicLink()) {
+      const stat = lstatSync(current);
+      if (stat.isSymbolicLink()) {
         throw new Error("Symbolic links and junctions are not allowed in server paths");
       }
+      if (!component && !stat.isDirectory()) throw new Error("Server root must be a directory");
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") {
         // Missing descendants are permitted for creation, but the server root must exist.
@@ -76,7 +79,7 @@ export function resolveSafeServerPath(
 }
 
 export function sanitizeDownloadFileName(fileName: string): string {
-  if (!fileName || fileName.includes("\0")) {
+  if (typeof fileName !== "string" || !fileName || fileName.includes("\0")) {
     throw new Error("Invalid filename");
   }
 
@@ -108,6 +111,7 @@ export function verifyBufferHash(
   expectedHash?: string
 ): boolean {
   if (expectedHash === undefined) return true;
+  if (typeof expectedHash !== "string") return false;
 
   const expected = expectedHash.trim().toLowerCase();
   const expectedLength = { sha1: 40, sha256: 64, sha512: 128 }[algorithm];
@@ -118,4 +122,22 @@ export function verifyBufferHash(
   const expectedBuffer = Buffer.from(expected, "hex");
   if (actualBuffer.length !== expectedBuffer.length) return false;
   return crypto.timingSafeEqual(actualBuffer, expectedBuffer);
+}
+
+/** Refuse an existing destination before renaming. This is not atomic against external filesystem changes. */
+export async function renameWithoutOverwrite(source: string, destination: string): Promise<void> {
+  const original = await fs.lstat(source);
+  if (original.isSymbolicLink()) throw new Error("Cannot rename symbolic links or junctions");
+  if (source === destination) return;
+  try {
+    const target = await fs.lstat(destination);
+    // Preserve case-only renames on case-insensitive Windows/macOS filesystems.
+    const caseOnly = (process.platform === "win32" || process.platform === "darwin") &&
+      source.toLowerCase() === destination.toLowerCase() &&
+      original.dev === target.dev && original.ino === target.ino && !target.isSymbolicLink();
+    if (!caseOnly) throw new Error("Destination already exists");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  await fs.rename(source, destination);
 }

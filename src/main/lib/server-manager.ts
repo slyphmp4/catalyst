@@ -20,6 +20,7 @@ import { getRequiredJavaVersion, ensureJavaInstalled } from "./java-manager";
 import {
   isPathWithin,
   resolveSafeServerPath,
+  renameWithoutOverwrite,
   sanitizeDownloadFileName,
 } from "./safety";
 
@@ -1215,9 +1216,9 @@ export async function readServerFile(
   }
 
   try {
-    const stat = await fs.stat(targetPath);
-    if (stat.isDirectory()) {
-      return { success: false, error: "Cannot read a directory" };
+    const stat = await fs.lstat(targetPath);
+    if (!stat.isFile() || stat.isSymbolicLink()) {
+      return { success: false, error: "Cannot read a non-regular file" };
     }
     if (stat.size > MAX_FILE_READ_SIZE) {
       return { success: false, error: "File too large to edit (> 2 MB)" };
@@ -1249,6 +1250,14 @@ export async function writeServerFile(
   try {
     if (Buffer.byteLength(content, "utf-8") > MAX_FILE_READ_SIZE) {
       return { success: false, error: "File too large to edit (> 2 MB)" };
+    }
+    try {
+      const stat = await fs.lstat(targetPath);
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink > 1) {
+        return { success: false, error: "Cannot edit a non-regular or multiply-linked file" };
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
     await fs.writeFile(targetPath, content, "utf-8");
     return { success: true };
@@ -1316,7 +1325,7 @@ export async function renameServerFile(
     }
 
     try {
-        await fs.rename(oldPath, newPath);
+        await renameWithoutOverwrite(oldPath, newPath);
         return { success: true };
     } catch (err) {
         const msg = err instanceof Error ? err.message : "Unknown error";
@@ -1373,14 +1382,17 @@ export async function copyServerFile(
                  force: false,
                  errorOnExist: true,
                  filter: async (source) => {
-                     if ((await fs.lstat(source)).isSymbolicLink()) {
-                         throw new Error("Cannot copy symbolic links or junctions");
+                     const entry = await fs.lstat(source);
+                     if (entry.isSymbolicLink() || (!entry.isFile() && !entry.isDirectory())) {
+                         throw new Error("Cannot copy symbolic links or special files");
                      }
                      return true;
                  },
              });
-        } else {
+        } else if (stat.isFile()) {
              await fs.copyFile(sourcePath, destPath, fs.constants.COPYFILE_EXCL);
+        } else {
+             throw new Error("Cannot copy a special file");
         }
         return { success: true };
     } catch (err) {
