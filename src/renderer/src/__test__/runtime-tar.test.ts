@@ -87,7 +87,7 @@ describe("Java runtime tar extraction", () => {
   test.skipIf(!process.env.CATALYST_JDK_ARCHIVE)("extracts a genuine vendor JDK and starts its Java executable", async () => {
     const input = process.env.CATALYST_JDK_ARCHIVE!;
     const major = process.env.CATALYST_JDK_MAJOR;
-    if (!major || !/^\\d+$/.test(major)) throw new Error("Missing expected Java major");
+    if (!major || !/^[0-9]+$/.test(major)) throw new Error("Missing expected Java major");
     await extractRuntimeTar(input, dest);
     const roots = await fs.readdir(dest, { withFileTypes: true });
     const homes = roots.filter(entry => entry.isDirectory());
