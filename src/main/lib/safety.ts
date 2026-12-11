@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import path from "path";
+import { lstatSync } from "fs";
 
 type HashAlgorithm = "sha1" | "sha256" | "sha512";
 
@@ -19,7 +20,7 @@ export function isPathWithin(targetPath: string, rootPath: string): boolean {
   const resolvedTarget = path.resolve(targetPath);
   const resolvedRoot = path.resolve(rootPath);
   const relative = path.relative(resolvedRoot, resolvedTarget);
-  return relative === "" || (!!relative && !relative.startsWith("..") && !path.isAbsolute(relative));
+  return relative === "" || (!!relative && relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
 }
 
 export function resolveSafeServerPath(
@@ -31,12 +32,17 @@ export function resolveSafeServerPath(
     throw new Error("Invalid path");
   }
 
-  if (path.isAbsolute(relativePath)) {
+  if (path.posix.isAbsolute(relativePath) || path.win32.isAbsolute(relativePath) || /^[a-z]:/i.test(relativePath)) {
     throw new Error("Absolute paths are not allowed");
   }
 
   const resolvedRoot = path.resolve(serverRoot);
-  const resolvedTarget = path.resolve(resolvedRoot, relativePath || ".");
+  const parts = relativePath.split(/[\\/]/);
+  for (const part of parts) {
+    if (part === "..") throw new Error("Path resolves outside the server directory");
+    if (part && part !== ".") sanitizeDownloadFileName(part);
+  }
+  const resolvedTarget = path.resolve(resolvedRoot, ...parts);
 
   if (!isPathWithin(resolvedTarget, resolvedRoot)) {
     throw new Error("Path resolves outside the server directory");
@@ -44,6 +50,26 @@ export function resolveSafeServerPath(
 
   if (!options.allowRoot && resolvedTarget === resolvedRoot) {
     throw new Error("Refusing to operate on the server root");
+  }
+
+  // Reject existing links/junctions, including a dangling link at the destination.
+  // This is a containment check, not a sandbox against concurrent filesystem changes.
+  let current = resolvedRoot;
+  const descendants = path.relative(resolvedRoot, resolvedTarget).split(path.sep).filter(Boolean);
+  for (const component of ["", ...descendants]) {
+    if (component) current = path.join(current, component);
+    try {
+      if (lstatSync(current).isSymbolicLink()) {
+        throw new Error("Symbolic links and junctions are not allowed in server paths");
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        // Missing descendants are permitted for creation, but the server root must exist.
+        if (!component) throw new Error("Server directory does not exist");
+        break;
+      }
+      throw error;
+    }
   }
 
   return resolvedTarget;
@@ -64,7 +90,11 @@ export function sanitizeDownloadFileName(fileName: string): string {
     trimmed === ".." ||
     posixBase !== trimmed ||
     winBase !== trimmed ||
-    trimmed.length > 255
+    trimmed.length > 255 ||
+    /[<>:"|?*\x00-\x1f]/.test(trimmed) ||
+    /[. ]$/.test(fileName) ||
+    /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(trimmed) ||
+    trimmed !== fileName
   ) {
     throw new Error("Invalid filename");
   }
@@ -80,7 +110,8 @@ export function verifyBufferHash(
   if (!expectedHash) return true;
 
   const expected = expectedHash.trim().toLowerCase();
-  if (!expected) return true;
+  const expectedLength = { sha1: 40, sha256: 64, sha512: 128 }[algorithm];
+  if (expected.length !== expectedLength || !/^[0-9a-f]+$/.test(expected)) return false;
 
   const actual = crypto.createHash(algorithm).update(buffer).digest("hex");
   const actualBuffer = Buffer.from(actual, "hex");
