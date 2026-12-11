@@ -365,6 +365,15 @@ async function readManifest(serverPath: string): Promise<ModrinthInstallEntry[]>
         typeof entry.fileName !== "string" || !["mod", "plugin"].includes(entry.projectType))) {
       throw new Error("Invalid Modrinth manifest");
     }
+    const ids = new Set<string>();
+    const filenames = new Set<string>();
+    for (const entry of entries) {
+      const file = sanitizeDownloadFileName(entry.fileName);
+      const key = entry.projectType + "/" + (process.platform === "win32" || process.platform === "darwin" ? file.toLowerCase() : file);
+      if (ids.has(entry.projectId) || filenames.has(key)) throw new Error("Conflicting Modrinth manifest entries");
+      ids.add(entry.projectId);
+      filenames.add(key);
+    }
     return entries;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
