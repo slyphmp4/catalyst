@@ -76,6 +76,7 @@ describe("main process safety helpers", () => {
     expect(verifyBufferHash(content, "sha1", "aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d")).toBe(true);
     expect(verifyBufferHash(content, "sha1", "0000000000000000000000000000000000000000")).toBe(false);
     expect(verifyBufferHash(content, "sha512", undefined)).toBe(true);
+    expect(verifyBufferHash(content, "sha1", "")).toBe(false);
     expect(verifyBufferHash(content, "sha1", " ")).toBe(false);
     expect(verifyBufferHash(content, "sha1", "aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434dzz")).toBe(false);
   });
