@@ -77,3 +77,15 @@ The app uses `frame: false` (frameless window) with a custom `TitleBar` componen
 - Server data is stored as JSON files in the user's app data directory, not a database.
 - The app uses `contextIsolation: true` and `sandbox: true` — all main process access must go through the preload bridge.
 - `__APP_VERSION__` is injected at build time from `package.json` version.
+
+
+## Mandatory quality gates for changes
+
+- Start from the current baseline. Trace callers, IPC contracts, persisted state, and related failure paths before editing. Prefer small, independent changes rather than broad rewrites.
+- Reproduce each bug with a regression test where practical. Cover normal behavior, failure paths, boundary inputs, backward compatibility, and relevant concurrent operations.
+- Review the diff again independently after implementation. Check unintended side effects, resource cleanup, error propagation, and data integrity. Do not mix unrelated dependency or UI changes into a bug fix.
+- Run `npm ci`, `npm run typecheck`, `npm run test:unit -- --run`, and `npm run build` on a clean checkout. For changes affecting Windows behavior, also verify on Windows; test a packaged build before release.
+- For server lifecycle, Java, add-on installation and backup changes, exercise real workflows on disposable server instances. Include legacy and current Minecraft releases where relevant, and simulated failures (network, disk, interrupted operation). Never use a user's live world as a test fixture.
+- Keep existing data recoverable until replacement has succeeded. Verify rollback and concurrent access explicitly. Never claim crash safety unless it has been tested.
+- Check integration with other open changes and rerun the full suite on the combined revision before merging. Do not merge a failing or unverified change into main, and do not release an unverified build.
+- Record the actual commands and results in the pull request. Distinguish tests written from tests executed, and identify any blocked or unverified checks. Never claim a test passed without evidence.
