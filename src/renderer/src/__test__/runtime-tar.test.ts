@@ -4,6 +4,8 @@ import fs from "fs/promises";
 import path from "path";
 import os from "os";
 import { gzipSync } from "zlib";
+import { execFile } from "child_process";
+import { promisify } from "util";
 import { extractRuntimeTar } from "../../../main/lib/runtime-tar";
 
 type Item = { name: string; body?: string; type?: string; link?: string };
@@ -81,4 +83,18 @@ describe("Java runtime tar extraction", () => {
     await expect(extractRuntimeTar(archive, dest)).rejects.toThrow();
     expect(await fs.readFile(path.join(dest, "data"), "utf8")).toBe("one");
   });
+
+  test.skipIf(!process.env.CATALYST_JDK_ARCHIVE)("extracts a genuine vendor JDK and starts its Java executable", async () => {
+    const input = process.env.CATALYST_JDK_ARCHIVE!;
+    const major = process.env.CATALYST_JDK_MAJOR;
+    if (!major || !/^\\d+$/.test(major)) throw new Error("Missing expected Java major");
+    await extractRuntimeTar(input, dest);
+    const roots = await fs.readdir(dest, { withFileTypes: true });
+    const homes = roots.filter(entry => entry.isDirectory());
+    expect(homes).toHaveLength(1);
+    const java = path.join(dest, homes[0].name, "bin", "java");
+    const result = await promisify(execFile)(java, ["-version"], { timeout: 15_000 });
+    expect(result.stderr + result.stdout).toMatch(new RegExp('version "' + major + '(?:[."]|-)'));
+  }, 300_000);
+
 });
