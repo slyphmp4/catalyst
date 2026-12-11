@@ -56,12 +56,18 @@ export async function commitAddonChanges(
     }
   }
 
+  // Keep the original-name mapping beside the recovery files for manual recovery.
+  await fs.writeFile(path.join(recoveryDir, "recovery.json"),
+    JSON.stringify(changes.map((change, index) => ({
+      ...change, backup: change.previous ? path.join(recoveryDir, "previous-" + index) : undefined
+    })), null, 2), { flag: "wx" });
+
   const saved: Array<{ original: string; backup: string }> = [];
   const installed: string[] = [];
   try {
-    for (const change of changes) {
+    for (const [index, change] of changes.entries()) {
       if (change.previous && await regularFile(change.previous)) {
-        const backup = path.join(recoveryDir, "previous-" + saved.length);
+        const backup = path.join(recoveryDir, "previous-" + index);
         await fs.rename(change.previous, backup);
         saved.push({ original: change.previous, backup });
       }
@@ -83,7 +89,7 @@ export async function commitAddonChanges(
       catch { rollbackFailed = true; }
     }
     if (rollbackFailed) {
-      throw new Error("Add-on rollback incomplete; recovery files retained at " + recoveryDir, { cause: error });
+      throw new Error("Add-on rollback incomplete; recovery files retained at " + recoveryDir + ": " + (error instanceof Error ? error.message : String(error)));
     }
     throw error;
   }
