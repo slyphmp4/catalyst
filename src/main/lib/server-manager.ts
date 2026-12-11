@@ -1174,7 +1174,8 @@ export async function listServerFiles(
     for (const entry of entries) {
       const fullPath = path.join(targetPath, entry.name);
       try {
-        const stat = await fs.stat(fullPath);
+        const stat = await fs.lstat(fullPath);
+        if (stat.isSymbolicLink()) continue;
         result.push({
           name: entry.name,
           isDirectory: entry.isDirectory(),
@@ -1307,9 +1308,10 @@ export async function renameServerFile(
     
     // Calculate new path based on the directory of the old path
     const dir = path.dirname(oldPath);
-    const newPath = path.join(dir, safeNewName);
-
-    if (!isPathWithin(newPath, serverRoot) || newPath === serverRoot) {
+    let newPath: string;
+    try {
+        newPath = resolveSafeServerPath(serverRoot, path.relative(serverRoot, path.join(dir, safeNewName)));
+    } catch {
         return { success: false, error: "Access denied" };
     }
 
@@ -1348,22 +1350,37 @@ export async function copyServerFile(
     
     // Calculate new path based on the directory of the old path
     const dir = path.dirname(sourcePath);
-    const destPath = path.join(dir, safeNewName);
-
-    if (!isPathWithin(destPath, serverRoot) || destPath === serverRoot) {
+    let destPath: string;
+    try {
+        destPath = resolveSafeServerPath(serverRoot, path.relative(serverRoot, path.join(dir, safeNewName)));
+    } catch {
         return { success: false, error: "Access denied" };
     }
 
     try {
-        // Recursive copy if it's a folder? cp is strictly experimental in Node 16.
-        // But many servers run newer Node. Electron typically runs newer Node.
-        // fs.cp is available since Node 16.7.0.
-        // Let's assume it works or use copyFile for files.
-        const stat = await fs.stat(sourcePath);
+        // Never merge a copy into an existing directory or overwrite a file.
+        try {
+            await fs.lstat(destPath);
+            return { success: false, error: "Destination already exists" };
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        }
+        const stat = await fs.lstat(sourcePath);
+        if (stat.isSymbolicLink()) throw new Error("Cannot copy symbolic links or junctions");
         if (stat.isDirectory()) {
-             await fs.cp(sourcePath, destPath, { recursive: true });
+             await fs.cp(sourcePath, destPath, {
+                 recursive: true,
+                 force: false,
+                 errorOnExist: true,
+                 filter: async (source) => {
+                     if ((await fs.lstat(source)).isSymbolicLink()) {
+                         throw new Error("Cannot copy symbolic links or junctions");
+                     }
+                     return true;
+                 },
+             });
         } else {
-             await fs.copyFile(sourcePath, destPath);
+             await fs.copyFile(sourcePath, destPath, fs.constants.COPYFILE_EXCL);
         }
         return { success: true };
     } catch (err) {

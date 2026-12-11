@@ -1,4 +1,6 @@
 import path from "path";
+import os from "os";
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "fs";
 
 import { describe, expect, test } from "vitest";
 
@@ -21,7 +23,8 @@ describe("main process safety helpers", () => {
   });
 
   test("resolves relative server paths without allowing root, absolute, or traversal targets", () => {
-    const root = path.resolve("C:/servers/example");
+    const root = mkdtempSync(path.join(os.tmpdir(), "catalyst-safety-"));
+    try {
 
     expect(resolveSafeServerPath(root, "world/level.dat")).toBe(path.join(root, "world", "level.dat"));
     expect(resolveSafeServerPath(root, "world", { allowRoot: false })).toBe(path.join(root, "world"));
@@ -32,6 +35,26 @@ describe("main process safety helpers", () => {
     expect(() => resolveSafeServerPath(root, "..")).toThrow(/outside/i);
     expect(() => resolveSafeServerPath(root, "../outside")).toThrow(/outside/i);
     expect(() => resolveSafeServerPath(root, "C:/outside")).toThrow(/absolute/i);
+    expect(() => resolveSafeServerPath(root, "..\\outside")).toThrow(/outside/i);
+    expect(resolveSafeServerPath(root, "..config")).toBe(path.join(root, "..config"));
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  test("rejects links and junctions to external directories, even for missing children", () => {
+    const temp = mkdtempSync(path.join(os.tmpdir(), "catalyst-links-"));
+    const root = path.join(temp, "server");
+    const outside = path.join(temp, "outside");
+    mkdirSync(root);
+    mkdirSync(outside);
+    writeFileSync(path.join(outside, "config.yml"), "external");
+    try {
+      symlinkSync(outside, path.join(root, "linked"), process.platform === "win32" ? "junction" : "dir");
+      expect(() => resolveSafeServerPath(root, "linked")).toThrow(/links|junctions/i);
+      expect(() => resolveSafeServerPath(root, "linked/config.yml")).toThrow(/links|junctions/i);
+      expect(() => resolveSafeServerPath(root, "linked/new.yml")).toThrow(/links|junctions/i);
+      expect(() => resolveSafeServerPath(path.join(root, "linked"), "config.yml")).toThrow(/links|junctions/i);
+      expect(resolveSafeServerPath(root, "new.yml")).toBe(path.join(root, "new.yml"));
+    } finally { rmSync(temp, { recursive: true, force: true }); }
   });
 
   test("accepts only plain download filenames", () => {
@@ -42,6 +65,9 @@ describe("main process safety helpers", () => {
     expect(() => sanitizeDownloadFileName("../Plugin.jar")).toThrow(/filename/i);
     expect(() => sanitizeDownloadFileName("plugins/Plugin.jar")).toThrow(/filename/i);
     expect(() => sanitizeDownloadFileName("C:/temp/Plugin.jar")).toThrow(/filename/i);
+    for (const name of ["NUL.jar", "COM1", "config.yml:stream", "foo.", "foo ", "foo?.jar"]) {
+      expect(() => sanitizeDownloadFileName(name)).toThrow(/filename/i);
+    }
   });
 
   test("verifies expected download hashes", () => {
@@ -50,5 +76,8 @@ describe("main process safety helpers", () => {
     expect(verifyBufferHash(content, "sha1", "aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d")).toBe(true);
     expect(verifyBufferHash(content, "sha1", "0000000000000000000000000000000000000000")).toBe(false);
     expect(verifyBufferHash(content, "sha512", undefined)).toBe(true);
+    expect(verifyBufferHash(content, "sha1", "")).toBe(false);
+    expect(verifyBufferHash(content, "sha1", " ")).toBe(false);
+    expect(verifyBufferHash(content, "sha1", "aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434dzz")).toBe(false);
   });
 });
