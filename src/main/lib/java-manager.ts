@@ -17,33 +17,10 @@ const DOWNLOAD_STALL_TIMEOUT_MS = 30 * 1000;
 /** Extraction timeout for tar: 5 minutes */
 const EXTRACTION_TIMEOUT_MS = 5 * 60 * 1000;
 
-// Map Minecraft versions to Java versions
-export function getRequiredJavaVersion(mcVersion: string): number {
-  // Normalize version (remove snapshots/pre-releases for comparison)
-  const match = mcVersion.match(/^(\d+)\.(\d+)(?:\.(\d+))?/);
-  if (!match) return 8; // Fallback
+export { getRequiredJavaVersion } from "./java-requirements";
+import { createRuntimeInstallCoordinator, type RuntimeProgress } from "./runtime-install-coordinator";
 
-  const major = parseInt(match[1]);
-  const minor = parseInt(match[2]);
-
-  // Calendar-versioned Java Edition releases (26.1+) keep the modern Java baseline.
-  if (major >= 26) return 21;
-
-  // Only handle legacy MC 1.x logic after calendar versions.
-  if (major !== 1) return 8;
-
-  // 1.20.5+ -> Java 21
-  if (minor > 20 || (minor === 20 && parseInt(match[3] || "0") >= 5)) return 21;
-
-  // 1.17 - 1.20.4 -> Java 17
-  if (minor >= 17) return 17;
-  
-  // 1.12 - 1.16.5 -> Java 11
-  if (minor >= 12) return 11;
-  
-  // 1.7.10 - 1.11.2 -> Java 8
-  return 8;
-}
+const coordinateInstall = createRuntimeInstallCoordinator();
 
 function getPlatformString(): string {
   switch (process.platform) {
@@ -393,9 +370,16 @@ async function findJdkHome(dir: string): Promise<string | null> {
 /**
  * Downloads and sets up the required Java runtime if no suitable version is found locally.
  */
-export async function ensureJavaInstalled(
+export function ensureJavaInstalled(version: number, onProgress?: RuntimeProgress): Promise<string> {
+  if (!Number.isInteger(version) || version < 8 || version > 100) {
+    return Promise.reject(new Error("Invalid Java runtime version"));
+  }
+  return coordinateInstall(version, report => installJavaRuntime(version, report), onProgress);
+}
+
+async function installJavaRuntime(
     version: number,
-    onProgress?: (stage: 'downloading' | 'extracting' | 'discovering', percent: number, downloaded?: number, total?: number) => void
+    onProgress?: RuntimeProgress
 ): Promise<string> {
   // 1. Discover existing javas first
   if (onProgress) onProgress('discovering', 0);
@@ -403,10 +387,10 @@ export async function ensureJavaInstalled(
   
   // Find a compatible version (exact or higher within reasonable limits)
   // For Java 8, we want 8. For 17, 17 or 21. For 21, 21.
-  const bestMatch = installed.find(j => {
-      if (version === 8) return j.version === 8;
-      return j.version >= version;
-  });
+  const bestMatch = installed.find(j => j.version === version) ??
+    (version > 8 && version < 21
+      ? installed.filter(j => j.version > version && j.version <= 21).sort((a, b) => a.version - b.version)[0]
+      : undefined);
 
   if (bestMatch) {
     if (onProgress) onProgress('discovering', 100);
@@ -430,9 +414,10 @@ export async function ensureJavaInstalled(
         const jdkHome = await findJdkHome(runtimePath);
         if (jdkHome) {
             const bin = path.join(jdkHome, "bin", executableName);
-            await fs.access(bin);
-            if (onProgress) onProgress('downloading', 100);
-            return bin;
+            if (await getJavaVersion(bin) === version) {
+                if (onProgress) onProgress('downloading', 100);
+                return bin;
+            }
         }
     } catch {}
 
@@ -461,6 +446,7 @@ export async function ensureJavaInstalled(
     const bin = path.join(jdkHome, "bin", executableName);
     await fs.access(bin);
     if (process.platform !== "win32") await fs.chmod(bin, 0o755);
+    if (await getJavaVersion(bin) !== version) throw new Error("Installed Java runtime has unexpected version");
 
     if (onProgress) onProgress('extracting', 100);
     return bin;
