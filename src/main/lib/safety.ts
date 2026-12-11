@@ -107,7 +107,7 @@ export function verifyBufferHash(
   algorithm: HashAlgorithm,
   expectedHash?: string
 ): boolean {
-  if (!expectedHash) return true;
+  if (expectedHash === undefined) return true;
 
   const expected = expectedHash.trim().toLowerCase();
   const expectedLength = { sha1: 40, sha256: 64, sha512: 128 }[algorithm];
