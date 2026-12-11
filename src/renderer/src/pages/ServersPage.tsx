@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback, type MutableRefObject } from "react"
+import { useState, useEffect, useRef, useCallback } from "react"
 import { useNavigate, useSearchParams } from "react-router-dom"
 import { motion, AnimatePresence } from "motion/react"
 import { Button } from "@/components/ui/button"
@@ -103,14 +103,6 @@ function FieldLabel({ children }: { children: React.ReactNode }) {
     )
 }
 
-function useLazyRef<T>(factory: () => T): MutableRefObject<T> {
-    const ref = useRef<T | null>(null)
-    if (ref.current === null) {
-        ref.current = factory()
-    }
-    return ref as MutableRefObject<T>
-}
-
 export function ServersPage() {
     const navigate = useNavigate()
     const [searchParams] = useSearchParams()
@@ -138,7 +130,7 @@ export function ServersPage() {
 
     const isCreatingRef = useRef(false)
 
-    const timersRef = useLazyRef(() => new Set<ReturnType<typeof setTimeout>>())
+    const timersRef = useRef(new Set<ReturnType<typeof setTimeout>>())
     useEffect(() => {
         return () => {
             timersRef.current.forEach((t) => clearTimeout(t))
@@ -375,9 +367,9 @@ export function ServersPage() {
             <AnimatePresence>
                 {successMessage && (
                     <motion.div
-                        initial={{ opacity: 0, height: 0 }}
-                        animate={{ opacity: 1, height: "auto" }}
-                        exit={{ opacity: 0, height: 0 }}
+                        initial={{ opacity: 0, y: -8 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        exit={{ opacity: 0, y: -8 }}
                         transition={{ duration: 0.3, ease: EASE }}
                     >
                         <Alert className="border-primary/30 bg-primary/10">
@@ -391,9 +383,9 @@ export function ServersPage() {
             <AnimatePresence initial={false}>
                 {showCreateForm && (
                     <motion.div
-                        initial={{ opacity: 0, height: 0 }}
-                        animate={{ opacity: 1, height: "auto" }}
-                        exit={{ opacity: 0, height: 0 }}
+                        initial={{ opacity: 0, y: -8 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        exit={{ opacity: 0, y: -8 }}
                         transition={{ duration: 0.35, ease: EASE }}
                         className="overflow-hidden"
                     >
@@ -509,9 +501,9 @@ export function ServersPage() {
                                 <AnimatePresence>
                                     {isCreating && creationProgress && (
                                         <motion.div
-                                            initial={{ opacity: 0, height: 0 }}
-                                            animate={{ opacity: 1, height: "auto" }}
-                                            exit={{ opacity: 0, height: 0 }}
+                                            initial={{ opacity: 0, y: -4 }}
+                                            animate={{ opacity: 1, y: 0 }}
+                                            exit={{ opacity: 0, y: -4 }}
                                             className="flex flex-col gap-2 overflow-hidden"
                                         >
                                             <div className="flex items-center justify-between text-sm">
@@ -522,8 +514,9 @@ export function ServersPage() {
                                             </div>
                                             <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
                                                 <motion.div
-                                                    className="h-full rounded-full bg-primary"
-                                                    animate={{ width: `${Math.min(creationProgress.percent, 100)}%` }}
+                                                    className="h-full w-full origin-left rounded-full bg-primary"
+                                                    initial={false}
+                                                    animate={{ scaleX: Math.max(0, Math.min(creationProgress.percent, 100)) / 100 }}
                                                     transition={{ duration: 0.3, ease: EASE }}
                                                 />
                                             </div>

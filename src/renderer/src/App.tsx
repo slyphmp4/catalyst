@@ -113,8 +113,6 @@ const App = () => {
     useEffect(() => {
         let disposed = false;
         let resolved = false;
-        let transitionTimer: ReturnType<typeof setTimeout> | undefined;
-        let resizeTimer: ReturnType<typeof setTimeout> | undefined;
 
         window.context?.setAlwaysOnTop?.(true);
 
@@ -128,9 +126,6 @@ const App = () => {
             setShowDashboard(true);
             setShowTitleBar(true);
             window.context?.setAlwaysOnTop?.(false);
-            resizeTimer = setTimeout(() => {
-                if (!disposed) window.context?.resizeWindow?.();
-            }, 200);
         };
 
         const onReady = () => {
@@ -138,11 +133,12 @@ const App = () => {
             resolved = true;
             const elapsed = Date.now() - startTime;
             const remaining = Math.max(0, MIN_SPLASH_MS - elapsed);
-            transitionTimer = setTimeout(transitionToDashboard, remaining);
+            clearTimeout(readyTimer);
+            readyTimer = setTimeout(transitionToDashboard, remaining);
         };
 
         // Install the fallback before attaching asynchronous readiness callbacks.
-        const fallbackTimer = setTimeout(onReady, 2500);
+        let readyTimer = setTimeout(onReady, 2500);
         window.context?.appReady?.()
             .then(onReady, onReady);
 
@@ -163,13 +159,20 @@ const App = () => {
         return () => {
             disposed = true;
             clearTimeout(showSpinnerTimer);
-            clearTimeout(fallbackTimer);
-            clearTimeout(transitionTimer);
-            clearTimeout(resizeTimer);
+            clearTimeout(readyTimer);
             unsubscribe?.();
             unsubscribeWindowState?.();
         };
     }, []);
+
+    // Resize only after the dashboard has committed; cleanup covers StrictMode and unmounts.
+    useEffect(() => {
+        if (!showDashboard) return;
+        const timer = setTimeout(() => {
+            window.context?.resizeWindow?.();
+        }, 200);
+        return () => clearTimeout(timer);
+    }, [showDashboard]);
 
     return (
         <div className="relative w-full h-full min-h-screen bg-background text-foreground" style={{ borderRadius: '12px', overflow: 'auto' }}>
