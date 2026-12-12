@@ -89,7 +89,10 @@ function FieldLabel({ children }: { children: React.ReactNode }) {
 export function ServersPage() {
     const navigate = useNavigate()
     const [searchParams] = useSearchParams()
-    const { servers, loaded, refresh, removeServer } = useServerStore()
+    const servers = useServerStore(state => state.servers)
+    const loaded = useServerStore(state => state.loaded)
+    const refresh = useServerStore(state => state.refresh)
+    const removeServer = useServerStore(state => state.removeServer)
     const [currentPage, setCurrentPage] = useState(1)
     const [isCreating, setIsCreating] = useState(false)
     const [showCreateForm, setShowCreateForm] = useState(searchParams.get('create') === 'true')

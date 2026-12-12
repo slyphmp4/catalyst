@@ -1,4 +1,5 @@
-import { validateNetworkStart } from "./velocity-network";
+import { assertNetworkTransactionClear, reserveNetworkMutation, validateNetworkStart } from "./velocity-network";
+import { stopNgrokTunnel } from "./ngrok-tunnels";
 import { acquireServerLifecycleLock } from "./server-lifecycle-lock";
 import { parsePlayerSignal, applyPlayerSignal } from "./player-signal";
 import { assertNoPendingRestore } from "./restore-guard";
@@ -10,7 +11,7 @@ import os from "os";
 import { velocityJavaArgs, velocityJavaMajor, recommendVelocityHeapMB, parseVelocityPlayerCount } from "@shared/velocity-policy";
 import { readVelocityConnection } from "./velocity-config";
 import { isMinecraftReadyLine, isVelocityReadyLine, isVelocityListeningLine, createTickProbe, STARTUP_WARNING_MS, GRACEFUL_STOP_TIMEOUT_MS, FORCE_STOP_CONFIRM_MS } from "./startup-policy";
-import { ConsoleLine, ServerStats, ServerStatusUpdate } from "@shared/types";
+import { ConsoleLine, ServerStats, ServerStatusUpdate, type StartNgrokResult } from "@shared/types";
 import { getServer, getServers, getServerProperties, updateServerStatus, installCatalystPlugin } from "./server-manager";
 import { getRequiredJavaVersion, ensureJavaInstalled, getJavaHome } from "./java-manager";
 import { startNgrokTunnel, isNgrokEnabled, isAuthtokenConfigured } from "./ngrok-manager";
@@ -515,6 +516,10 @@ export async function startServer(
     child.once("close", (code, signal) => {
       if (runningServers.get(serverId) !== child) return;
       runningServers.delete(serverId);
+      // Also close the tunnel after a crash or a stop outside the detail page.
+      void stopNgrokTunnel(serverId).then(result => {
+        if (!result.success) sendConsoleLine(mainWindow, serverId, result.error ?? "Could not stop ngrok", "stderr");
+      });
       stopStatsPolling(serverId);
       stopWorldSaveTimer(serverId);
       // Log messages from mods are not permission to automatically restart a JVM.
@@ -617,6 +622,42 @@ export function getServerLogs(serverId: string): ConsoleLine[] {
   return serverLogs.get(serverId) || [];
 }
 
+/** Both IPC and restart must check the current JVM and the authoritative
+ * network registry before reserving any server port for ngrok. */
+export async function startServerTunnel(
+  serverId: string, mainWindow: BrowserWindow, requestedPort?: number
+): Promise<StartNgrokResult> {
+  const child = runningServers.get(serverId);
+  if (!child || stoppingServers.has(serverId)) return { success: false, error: "Start the server before opening a tunnel" };
+  const release = reserveNetworkMutation();
+  if (!release) return { success: false, error: "Another network operation is in progress" };
+  try {
+    await assertNetworkTransactionClear();
+    const records = await getServers();
+    const server = records.find(s => s.id === serverId);
+    if (!server) return { success: false, error: "Server not found" };
+    if (server.proxyLink) return { success: false, error: "Only the proxy can have a public tunnel in a Velocity network" };
+    const properties = await getServerProperties(server.serverPath, server.framework);
+    const port = Number(properties.find(p => p.key === "server-port")?.value ??
+      (server.framework === "Velocity" ? NaN : 25565));
+    if ((requestedPort !== undefined && requestedPort !== port) || records.some(s => s.proxyLink?.port === port)) {
+      return { success: false, error: "The requested port is unavailable for this server" };
+    }
+    if (runningServers.get(serverId) !== child || stoppingServers.has(serverId)) {
+      return { success: false, error: "The server stopped during tunnel setup" };
+    }
+    // Reserve synchronously, then release the network lock while ngrok starts.
+    return startNgrokTunnel(mainWindow, serverId, port).then(result => {
+      if (result.success && result.publicUrl && !mainWindow.isDestroyed() && runningServers.get(serverId) === child) {
+        mainWindow.webContents.send("ngrokUrlChanged", { serverId, publicUrl: result.publicUrl, port, protocol: "tcp" });
+      }
+      return result;
+    });
+  } catch (error) {
+    return { success: false, error: error instanceof Error ? error.message : "Could not start ngrok" };
+  } finally { release(); }
+}
+
 export async function restartServer(
   serverId: string,
   mainWindow: BrowserWindow
@@ -645,26 +686,13 @@ export async function restartServer(
   }
 
   // Check if ngrok is enabled globally and start tunnel if so
-  const ngrokEnabled = await isNgrokEnabled();
-  const hasToken = await isAuthtokenConfigured();
+  const [ngrokEnabled, hasToken] = await Promise.all([isNgrokEnabled(), isAuthtokenConfigured()]);
   
   if (ngrokEnabled && hasToken) {
     const server = await getServer(serverId);
     if (server && server.framework !== "Velocity" && !server.proxyLink) {
-      // Get the server port from properties file
-      const properties = await getServerProperties(server.serverPath, server.framework);
-      const portProp = properties.find(p => p.key === "server-port");
-      const port = portProp ? parseInt(portProp.value, 10) : 25565;
-      
-      const ngrokResult = await startNgrokTunnel(mainWindow, serverId, port);
-      if (ngrokResult.success && ngrokResult.publicUrl && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send("ngrokUrlChanged", {
-          serverId,
-          publicUrl: ngrokResult.publicUrl,
-          port,
-          protocol: "tcp"
-        });
-      }
+      const tunnel = await startServerTunnel(serverId, mainWindow);
+      if (!tunnel.success) sendConsoleLine(mainWindow, serverId, tunnel.error ?? "Could not restart ngrok", "stderr");
     }
   }
 

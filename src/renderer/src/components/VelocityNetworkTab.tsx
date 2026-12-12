@@ -1,4 +1,5 @@
-import { useState } from "react"
+import { memo, useState } from "react"
+import { Spinner } from "@/components/ui/spinner"
 import { useNavigate } from "react-router-dom"
 import { Link2, Unlink, Plus, Star, Server, ArrowDown, MoreHorizontal } from "lucide-react"
 import { useServerStore } from "@/stores/serverStore"
@@ -13,7 +14,7 @@ const stopped=(server:ServerRecord)=>server.status==="Offline"||server.status===
 function Status({server}:{server:ServerRecord}){
   return <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground"><span className={"h-1.5 w-1.5 rounded-full "+(server.status==="Online"?"bg-emerald-500":stopped(server)?"bg-muted-foreground/50":"bg-amber-400")}/>{server.status==="Idle"?"Offline":server.status}</span>
 }
-export function VelocityNetworkTab({proxyId}:{proxyId:string}) {
+export const VelocityNetworkTab = memo(function VelocityNetworkTab({proxyId}:{proxyId:string}) {
   const navigate=useNavigate()
   const servers=useServerStore(s=>s.servers)
   const refresh=useServerStore(s=>s.refresh)
@@ -21,22 +22,37 @@ export function VelocityNetworkTab({proxyId}:{proxyId:string}) {
   const games=servers.filter(s=>s.framework!=="Velocity")
   const linked=games.filter(s=>s.proxyLink?.proxyId===proxyId).sort((a,b)=>Number(b.proxyLink?.primary)-Number(a.proxyLink?.primary))
   const available=games.filter(s=>!s.proxyLink)
-  const [busy,setBusy]=useState(false)
+  const [pending, setPending] = useState<NetworkAction | null>(null)
+  const [tunnel, setTunnel] = useState<{ id: string; message: string } | null>(null)
+  const busy = pending !== null
   const [error,setError]=useState<string|null>(null)
   const [notice,setNotice]=useState<string|null>(null)
-  const run=async(action:NetworkAction)=>{
-    setBusy(true);setError(null);setNotice(null)
-    try{
-      const result=await window.context.changeVelocityNetwork(proxyId,action)
-      if(!result.success)setError(result.error??"Network operation failed")
-      else setNotice(action.type==="attach"?"Server linked.":action.type==="detach"?"Server disconnected.":"Default server updated.")
+  const run = async (action: NetworkAction) => {
+    if (busy) return
+    setPending(action)
+    setError(null)
+    setNotice(null)
+    if (!action.stopTunnel) setTunnel(null)
+    try {
+      const result = await window.context.changeVelocityNetwork(proxyId, action)
+      if (result.code === "BACKEND_TUNNEL_ACTIVE") {
+        setTunnel({ id: action.backendId, message: result.error ?? "Stop this server’s ngrok tunnel to connect." })
+      } else {
+        setTunnel(null)
+        if (!result.success) setError(result.error ?? "Network operation failed")
+        else setNotice(action.type === "attach" ? "Server linked." :
+          action.type === "detach" ? "Server disconnected." : "Default server updated.")
+      }
       await refresh()
-    }catch(e){setError(e instanceof Error?e.message:String(e))}
-    finally{setBusy(false)}
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setPending(null)
+    }
   }
   const create=()=>navigate("/servers?create=true&proxy="+encodeURIComponent(proxyId))
   return <section className="space-y-5 pb-10">
-    <div className="flex items-center justify-between gap-4"><div><h2 className="text-lg font-semibold">Network</h2><p className="text-xs text-muted-foreground mt-1">Manage servers behind this proxy.</p></div><Button size="sm" variant="outline" onClick={create}><Plus className="h-4 w-4 mr-1"/>Create server</Button></div>
+    <div className="flex items-center justify-between gap-4"><div><h2 className="text-lg font-semibold">Network</h2><p className="text-xs text-muted-foreground mt-1">Manage servers behind this proxy.</p></div><Button size="sm" variant="outline" disabled={busy} onClick={create}><Plus className="h-4 w-4 mr-1"/>Create server</Button></div>
     {error&&<Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
     {notice&&<p role="status" className="text-xs text-primary">{notice}</p>}
     <div className="rounded-xl border border-border bg-card/40 overflow-hidden">
@@ -51,10 +67,49 @@ export function VelocityNetworkTab({proxyId}:{proxyId:string}) {
         </div>
       })}</>:<div className="border-t border-border py-9 px-4 text-center text-sm text-muted-foreground">{games.length?"No servers linked yet.":"No game servers yet. Create one to connect it."}</div>}
     </div>
-    {available.length>0&&<div className="rounded-xl border border-border bg-card/40 overflow-hidden"><h3 className="px-4 py-3 text-sm font-medium">Available servers</h3>{available.map(s=>{
-      const compatible=canAutoLinkBackend(s.framework,s.version)
-      return <div key={s.id} className="flex items-center gap-3 border-t border-border px-4 py-3"><Server className="h-4 w-4 text-muted-foreground"/><div className="flex-1 min-w-0"><p className="text-sm font-medium">{s.name}</p><p className="text-xs text-muted-foreground">{s.framework} {s.version}{!compatible?" · Forwarding adapter required":""}</p></div><Status server={s}/><Button size="sm" variant="outline" disabled={busy||!compatible||!proxy||!stopped(proxy)||!stopped(s)} onClick={()=>void run({type:"attach",backendId:s.id})}>Connect</Button></div>
-    })}</div>}
-    {games.length>0&&<p className="text-xs text-muted-foreground">Stop the proxy and selected server to change a connection. Players join the default server through the proxy.</p>}
+    {available.length > 0 && (
+      <div className="rounded-xl border border-border bg-card/40 overflow-hidden">
+        <h3 className="px-4 py-3 text-sm font-medium">Available servers</h3>
+        {available.map(server => {
+          const compatible = canAutoLinkBackend(server.framework, server.version)
+          const canConnect = compatible && proxy && stopped(proxy) && stopped(server)
+          const prompt = tunnel?.id === server.id ? tunnel : null
+          const connecting = pending?.backendId === server.id && pending.type === "attach"
+          const hint = !compatible ? "Automatic linking supports Paper and Purpur 1.19 or newer."
+            : !proxy ? "Proxy unavailable."
+            : !stopped(proxy) ? "Stop the proxy to connect."
+            : !stopped(server) ? "Stop this server to connect." : null
+          return (
+            <div key={server.id} className="border-t border-border px-4 py-3">
+              <div className="flex items-center gap-3">
+                <Server className="h-4 w-4 shrink-0 text-muted-foreground" />
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-sm font-medium">{server.name}</p>
+                  <p className="text-xs text-muted-foreground">{server.framework} {server.version}</p>
+                  {hint && <p className="mt-1 text-xs text-muted-foreground">{hint}</p>}
+                </div>
+                <Status server={server} />
+                <Button size="sm" variant="outline" disabled={busy || !canConnect}
+                  onClick={() => void run({ type: "attach", backendId: server.id })}>
+                  {connecting ? <><Spinner />Connecting…</> : prompt ? "Retry" : "Connect"}
+                </Button>
+              </div>
+              {prompt && (
+                <div role="alert" className="mt-3 flex flex-wrap items-center gap-3 rounded-lg bg-muted/50 px-3 py-2.5">
+                  <p className="min-w-[12rem] flex-1 text-xs leading-relaxed text-muted-foreground">
+                    {prompt.message} The current public address will stop working.
+                  </p>
+                  <Button size="sm" disabled={busy || !canConnect}
+                    onClick={() => void run({ type: "attach", backendId: server.id, stopTunnel: true })}>
+                    Stop tunnel &amp; connect
+                  </Button>
+                </div>
+              )}
+            </div>
+          )
+        })}
+      </div>
+    )}
+    {games.length > 0 && <p className="text-xs text-muted-foreground">Players join the default server through the proxy.</p>}
   </section>
-}
+})

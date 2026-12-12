@@ -1,4 +1,4 @@
-import { useMemo } from "react"
+import { memo, useMemo } from "react"
 import { useNavigate } from "react-router-dom"
 import { motion } from "motion/react"
 import {
@@ -99,9 +99,9 @@ function HeroStat({
     )
 }
 
-function ServerRow({ server, stats }: { server: ServerRecord; stats?: ServerStats }) {
+const ServerRow = memo(function ServerRow({ server, stats }: { server: ServerRecord; stats?: ServerStats }) {
     const navigate = useNavigate()
-    const { stopServer } = useServerStore()
+    const stopServer = useServerStore(state => state.stopServer)
     const online = server.status === "Online"
     const busy = server.status === "Starting" || server.status === "Stopping"
 
@@ -219,7 +219,7 @@ function ServerRow({ server, stats }: { server: ServerRecord; stats?: ServerStat
             </button>
         </div>
     )
-}
+})
 
 function formatServerEventStatus(status: ServerRecord["status"]) {
     if (status === "Starting") return "starting"
@@ -273,7 +273,7 @@ export function DashboardPage() {
     const navigate = useNavigate()
     const { servers, loaded, stats, events } = useServerStore()
 
-    const runningServers = servers.filter((server) => server.status === "Online")
+    const runningServers = useMemo(() => servers.filter(server => server.status === "Online"), [servers])
 
     const totalPlayers = useMemo(
         () =>

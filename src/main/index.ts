@@ -13,6 +13,7 @@ import { previewFabricInstall } from "./lib/modrinth";
 import { getRequiredJavaVersion } from "./lib/java-manager";
 import type { FabricRuntime } from "./lib/fabric-mod-compatibility";
 import { updateFabricLoader } from "./lib/server-manager";
+import { startServerTunnel } from "./lib/server-runner";
 import { join } from "path";
 import { electronApp, is } from "@electron-toolkit/utils";
 
@@ -80,7 +81,6 @@ import {
 } from "@/lib";
 import {
   installNgrok,
-  startNgrokTunnel,
   stopNgrokTunnel,
   getNgrokStatus,
   stopAllTunnels,
@@ -775,23 +775,9 @@ app.whenReady().then(() => {
   });
 
   handleTrusted("startNgrok", async (_event, serverId: string, port: number) => {
-    await assertNetworkTransactionClear();
-    const server = await getServer(serverId);
-    if (server?.proxyLink) return {success:false,error:"Expose only the Velocity proxy, not a linked backend"};
     const mainWindow = BrowserWindow.getAllWindows()[0];
-    if (!mainWindow) {
-      return { success: false, error: "No window available" };
-    }
-    const result = await startNgrokTunnel(mainWindow, serverId, port);
-    if (result.success && result.publicUrl) {
-      mainWindow.webContents.send("ngrokUrlChanged", {
-        serverId,
-        publicUrl: result.publicUrl,
-        port,
-        protocol: "tcp"
-      });
-    }
-    return result;
+    if (!mainWindow) return { success: false, error: "No window available" };
+    return startServerTunnel(serverId, mainWindow, port);
   });
 
   handleTrusted("stopNgrok", async (_event, serverId: string) => {

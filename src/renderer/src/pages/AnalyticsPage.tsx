@@ -13,7 +13,8 @@ import {
 import { useServerStore } from '@/stores/serverStore'
 
 export function AnalyticsPage() {
-  const { servers, loaded } = useServerStore()
+  const servers = useServerStore(state => state.servers)
+  const loaded = useServerStore(state => state.loaded)
   const [selectedId, setSelectedId] = useState<string | null>(null)
 
   // Default to the first running server, otherwise the first server
