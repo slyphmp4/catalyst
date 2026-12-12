@@ -158,6 +158,8 @@ export type FileEntry = {
   modifiedAt: string;
 };
 
+export type ServerVersionCatalog = { versions: string[]; stale: boolean };
+
 export type CreateServerParams = {
   name: string;
   framework: string;

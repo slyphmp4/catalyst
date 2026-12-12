@@ -77,6 +77,8 @@ try {
     },
 
     // Server management
+    listServerVersions: (platform: string): Promise<import("@shared/types").ServerVersionCatalog> =>
+      ipcRenderer.invoke("listServerVersions", platform),
     createServer: (params: Parameters<CreateServerFn>[0]) =>
       ipcRenderer.invoke("createServer", params),
     getServers: () => ipcRenderer.invoke("getServers"),
