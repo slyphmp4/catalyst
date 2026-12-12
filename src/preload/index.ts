@@ -221,7 +221,7 @@ try {
 
     // Ngrok
     installNgrok: () => ipcRenderer.invoke("installNgrok"),
-    startNgrok: (serverId: string, port: number) =>
+    startNgrok: (serverId: string, port?: number) =>
       ipcRenderer.invoke("startNgrok", serverId, port),
     stopNgrok: (serverId: string) =>
       ipcRenderer.invoke("stopNgrok", serverId),

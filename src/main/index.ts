@@ -795,7 +795,7 @@ app.whenReady().then(() => {
     });
   });
 
-  handleTrusted("startNgrok", async (_event, serverId: string, port: number) => {
+  handleTrusted("startNgrok", async (_event, serverId: string, port?: number) => {
     const mainWindow = BrowserWindow.getAllWindows()[0];
     if (!mainWindow) return { success: false, error: "No window available" };
     return startServerTunnel(serverId, mainWindow, port);

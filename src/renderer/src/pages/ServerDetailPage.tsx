@@ -43,9 +43,10 @@ import {
     AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
 import { Spinner } from "@/components/ui/spinner"
-import { DitherMetricTile } from "@/components/DitherMetricTile"
+import { ServerOverviewMetrics, formatRam } from "@/components/ServerOverviewMetrics"
 import { formatBytes } from "@/utils/format-bytes"
-import { supportsServer, serverEnvironmentLabel } from "@shared/modrinth-server-policy"
+import { cacheProject, useModrinthContent } from "@/hooks/useModrinthContent"
+import { serverEnvironmentLabel } from "@shared/modrinth-server-policy"
 import {
     Tooltip,
     TooltipContent,
@@ -92,11 +93,8 @@ import {
 import type {
     ServerRecord,
     ServerProperty,
-    ServerStats,
     FileEntry,
-    ModrinthSearchHit,
     ModrinthInstallEntry,
-    ModrinthProjectType,
     ModrinthProjectDetails,
     ModrinthVersionOption,
     FabricInstallPreview,
@@ -839,25 +837,39 @@ function ServerDetailSkeleton() {
     )
 }
 
-function getOfflinePlayersString(players: string | undefined): string {
-    const match = /^\d+\s*\/\s*(\d+)$/.exec(players || "")
-    return `0/${match?.[1] || "20"}`
-}
-
 export function ServerDetailPage() {
     const { id } = useParams<{ id: string }>()
     const navigate = useNavigate()
+    const server = useServerStore(state => state.servers.find(entry => entry.id === id))
+    const loaded = useServerStore(state => state.loaded)
+    if (!loaded && !server) {
+        return <ServerDetailSkeleton />
+    }
+
+    if (!server) {
+        return (
+            <section className="flex flex-1 flex-col items-center justify-center gap-4">
+                <p className="text-muted-foreground">Server not found</p>
+                <Button variant="ghost" onClick={() => navigate("/servers")}>
+                    <ArrowLeft className="h-4 w-4 mr-2" />
+                    Back to servers
+                </Button>
+            </section>
+        )
+    }
+
+    return <ServerDetailSession key={server.id} server={server} />
+}
+
+function ServerDetailSession({ server }: { server: ServerRecord }) {
+    const { id } = server
+    const navigate = useNavigate()
     const [searchParams] = useSearchParams()
     const shouldAutoStart = searchParams.get("start") === "true"
-    const storeStats = useServerStore((state) => (id ? state.stats[id] : undefined))
-    const storeServer = useServerStore((state) => state.servers.find((entry) => entry.id === id))
-    const linkedProxy = useServerStore(state=>state.servers.find(entry=>entry.id===storeServer?.proxyLink?.proxyId))
-    const refreshServers = useServerStore((state) => state.refresh)
-    const removeServerFromStore = useServerStore((state) => state.removeServer)
+    const linkedProxy = useServerStore(state => server.proxyLink && state.servers.find(entry => entry.id === server.proxyLink?.proxyId))
+    const refreshServers = useServerStore(state => state.refresh)
+    const removeServerFromStore = useServerStore(state => state.removeServer)
 
-    const [server, setServer] = useState<ServerRecord | null>(() => storeServer ?? null)
-    const [loading, setLoading] = useState(() => !storeServer)
-    
     // File Context Menu & Actions
     const [contextMenu, setContextMenu] = useState<{ x: number; y: number; entry: FileEntry } | null>(null)
     const [fileRenameDialogOpen, setFileRenameDialogOpen] = useState(false)
@@ -875,7 +887,7 @@ export function ServerDetailPage() {
 
     // Properties state
     const [properties, setProperties] = useState<ServerProperty[]>([])
-    const [, setPropsLoaded] = useState(false)
+    const propertiesRequest = useRef(0)
     const [propsSaving, setPropsSaving] = useState(false)
     const [propsSuccess, setPropsSuccess] = useState(false)
     const [propsFilter, setPropsFilter] = useState("")
@@ -893,15 +905,12 @@ export function ServerDetailPage() {
     const [banlistSaving, setBanlistSaving] = useState(false)
 
     // Settings state
-    const [ramOption, setRamOption] = useState("")
-    const [customRamMB, setCustomRamMB] = useState("")
-    const [javaPath, setJavaPath] = useState("")
+    const [ramOption, setRamOption] = useState(() => [2048, 4096, 6144, 8192, 12288, 16384].includes(server.ramMB) ? String(server.ramMB) : "custom")
+    const [customRamMB, setCustomRamMB] = useState(() => String(server.ramMB))
+    const [javaPath, setJavaPath] = useState(server.javaPath ?? "")
     const [settingsSaving, setSettingsSaving] = useState(false)
     const [settingsSuccess, setSettingsSuccess] = useState(false)
     const [maxRamMB, setMaxRamMB] = useState(16384)
-
-    // Stats state
-    const [stats, setStats] = useState<ServerStats | null>(null)
 
     // EULA dialog state
     const [eulaDialogOpen, setEulaDialogOpen] = useState(false)
@@ -955,8 +964,8 @@ export function ServerDetailPage() {
     // Backup state
     const [backups, setBackups] = useState<BackupEntry[]>([])
     const [backupsLoading, setBackupsLoading] = useState(false)
-    const [autoBackupEnabled, setAutoBackupEnabled] = useState(false)
-    const [backupInterval, setBackupInterval] = useState("24")
+    const [autoBackupEnabled, setAutoBackupEnabled] = useState(server.backupConfig?.enabled ?? false)
+    const [backupInterval, setBackupInterval] = useState(String(server.backupConfig?.intervalHours ?? 24))
     const [createBackupDialogOpen, setCreateBackupDialogOpen] = useState(false)
     const [newBackupName, setNewBackupName] = useState("")
     const [creatingBackup, setCreatingBackup] = useState(false)
@@ -966,17 +975,8 @@ export function ServerDetailPage() {
 
     const [backupActionTarget, setBackupActionTarget] = useState<{ kind: "restore" | "delete"; backup: BackupEntry } | null>(null)
     // Modrinth library state
-    const [modrinthQuery, setModrinthQuery] = useState("")
-    const [modrinthResults, setModrinthResults] = useState<ModrinthSearchHit[]>([])
-    const [modrinthTotalHits, setModrinthTotalHits] = useState(0)
-    const [modrinthSort, setModrinthSort] = useState<
-        "relevance" | "downloads" | "updated" | "newest"
-    >("relevance")
-    const [modrinthPage, setModrinthPage] = useState(0)
-    const [modrinthLoading, setModrinthLoading] = useState(false)
-    const [modrinthError, setModrinthError] = useState<string | null>(null)
-    const [modrinthInstalls, setModrinthInstalls] = useState<ModrinthInstallEntry[]>([])
-    const [modrinthInstallsLoading, setModrinthInstallsLoading] = useState(false)
+    const detailsRequest = useRef(0)
+    const versionsRequest = useRef(0)
     const [modrinthInstalling, setModrinthInstalling] = useState<Record<string, boolean>>({})
     const [modrinthUpdating, setModrinthUpdating] = useState<Record<string, boolean>>({})
     const [modrinthRemoving, setModrinthRemoving] = useState<Record<string, boolean>>({})
@@ -1013,13 +1013,6 @@ export function ServerDetailPage() {
     // Disk usage state
     const [diskUsage, setDiskUsage] = useState<number | null>(null)
     const [diskUsageLoading, setDiskUsageLoading] = useState(false)
-    const [overviewHistory, setOverviewHistory] = useState<Array<{
-        players: number
-        memory: number | null
-        tps: number
-        storage: number | null
-    }>>([])
-
     // Track all auto-clearing timeouts so they can be cleaned up on unmount
     const timersRef = useRef(new Set<ReturnType<typeof setTimeout>>())
     useEffect(() => {
@@ -1037,27 +1030,16 @@ export function ServerDetailPage() {
         return t
     }, [])
 
-    const currentStatus = stopping ? "Stopping" : (storeServer?.status ?? server?.status ?? "Offline")
+    const currentStatus = stopping ? "Stopping" : server.status
     const isStarting = currentStatus === "Starting"
     const isOnline = currentStatus === "Online"
     const isStopping = currentStatus === "Stopping"
     const canStart = currentStatus === "Offline" || currentStatus === "Idle"
-    const modrinthContext = useMemo(() => {
-        if (!server) return null
-        if (["Paper", "Purpur"].includes(server.framework)) {
-            return { projectType: "plugin" as ModrinthProjectType, loader: "paper", label: "Plugins" }
-        }
-        if (server.framework === "Velocity") {
-            return { projectType: "plugin" as ModrinthProjectType, loader: "velocity", label: "Plugins" }
-        }
-        if (server.framework === "Fabric") {
-            return { projectType: "mod" as ModrinthProjectType, loader: "fabric", label: "Mods" }
-        }
-        if (server.framework === "Forge") {
-            return { projectType: "mod" as ModrinthProjectType, loader: "forge", label: "Mods" }
-        }
-        return null
-    }, [server])
+    const {
+        modrinthContext, modrinthQuery, setModrinthQuery, modrinthResults, modrinthTotalHits,
+        modrinthSort, setModrinthSort, modrinthPage, modrinthLoading, modrinthError, handleSearchModrinth,
+        modrinthInstalls, modrinthInstallsLoading, installsError, loadModrinthInstalls,
+    } = useModrinthContent(id, server.framework, server.version, activeTab === "library")
 
     const installedProjectIds = useMemo(() => {
         return new Set(modrinthInstalls.map((entry) => entry.projectId))
@@ -1071,7 +1053,7 @@ export function ServerDetailPage() {
         if (inFlight) return inFlight
 
         const request = window.context.getModrinthProject(projectId).then((detail) => {
-            modrinthDetailCacheRef.current.set(projectId, detail)
+            cacheProject(modrinthDetailCacheRef.current, projectId, detail)
             modrinthDetailRequestsRef.current.delete(projectId)
             return detail
         }).catch((err) => {
@@ -1100,7 +1082,7 @@ export function ServerDetailPage() {
             modrinthContext.loader,
             server.framework === "Velocity" ? undefined : server.version
         ).then((versions) => {
-            modrinthVersionsCacheRef.current.set(key, versions)
+            cacheProject(modrinthVersionsCacheRef.current, key, versions)
             modrinthVersionRequestsRef.current.delete(key)
             return versions
         }).catch((err) => {
@@ -1113,6 +1095,7 @@ export function ServerDetailPage() {
 
     const handlePrefetchModrinthDetails = useCallback((projectId: string) => {
         if (!projectId || modrinthDetailCacheRef.current.has(projectId) || modrinthDetailRequestsRef.current.has(projectId)) return
+        if (modrinthDetailRequestsRef.current.size >= 2) return
         void getModrinthDetail(projectId).catch(() => undefined)
     }, [getModrinthDetail])
 
@@ -1120,74 +1103,34 @@ export function ServerDetailPage() {
         if (!projectId || !modrinthContext || !server) return
         const key = getModrinthVersionsCacheKey(projectId)
         if (modrinthVersionsCacheRef.current.has(key) || modrinthVersionRequestsRef.current.has(key)) return
+        if (modrinthVersionRequestsRef.current.size >= 2) return
         void getModrinthVersionOptions(projectId).catch(() => undefined)
     }, [getModrinthVersionOptions, getModrinthVersionsCacheKey, modrinthContext, server])
 
 
-    // Load server
-    useEffect(() => {
-        if (storeServer) {
-            setServer(storeServer)
-            setLoading(false)
-        } else if (id) {
-            setServer(null)
-            setLoading(true)
+    const handleLoadProperties = useCallback(async () => {
+        const request = ++propertiesRequest.current
+        try {
+            const props = await window.context.getServerProperties(id)
+            if (request === propertiesRequest.current) setProperties(props)
+        } catch {
+            if (request === propertiesRequest.current) setError("Could not load server properties. Open Properties to retry.")
         }
-    }, [id, storeServer])
+    }, [id])
 
+    // The global sync owns the server list, runtime status and refresh events.
     useEffect(() => {
-        if (!id) return
-        refreshServers()
-        window.context.getServer(id).then((s) => {
-            setServer(s)
-            setLoading(false)
-            if (s) {
-                const ram = s.ramMB
-                const presets = [2048, 4096, 6144, 8192, 12288, 16384]
-                if (presets.includes(ram)) {
-                    setRamOption(String(ram))
-                } else {
-                    setRamOption("custom")
-                    setCustomRamMB(String(ram))
-                }
-                setJavaPath(s.javaPath || "")
-
-                // Backups
-                if (s.backupConfig) {
-                    setAutoBackupEnabled(s.backupConfig.enabled)
-                    setBackupInterval(s.backupConfig.intervalHours.toString())
-                }
-                
-                // Load server properties to get the port
-                window.context.getServerProperties(id).then((props) => {
-                    setProperties(props)
-                    setPropsLoaded(true)
-                })
-            }
-        }).catch(() => {
-            setServer(null)
-            setLoading(false)
-        })
-    }, [id, refreshServers])
-
-    useEffect(() => {
-        if (!id) return
-
-        const handleRefresh = (event: Event) => {
+        void handleLoadProperties()
+        const onRefresh = (event: Event) => {
             const detail = (event as CustomEvent<{ serverId?: string }>).detail
-            if (detail?.serverId && detail.serverId !== id) return
-
-            refreshServers()
-            window.context.getServer(id).then(setServer)
-            window.context.getServerProperties(id).then((props) => {
-                setProperties(props)
-                setPropsLoaded(true)
-            })
+            if (!detail?.serverId || detail.serverId === id) void handleLoadProperties()
         }
-
-        window.addEventListener("catalyst:servers-refresh", handleRefresh)
-        return () => window.removeEventListener("catalyst:servers-refresh", handleRefresh)
-    }, [id, refreshServers])
+        window.addEventListener("catalyst:servers-refresh", onRefresh)
+        return () => {
+            ++propertiesRequest.current
+            window.removeEventListener("catalyst:servers-refresh", onRefresh)
+        }
+    }, [id, handleLoadProperties])
 
     // Load system info for RAM limits
     useEffect(() => {
@@ -1198,35 +1141,19 @@ export function ServerDetailPage() {
 
     // Load disk usage
     useEffect(() => {
-        if (!id) return
-        const timer = setTimeout(() => {
+        let active = true
+        const timer = setTimeout(async () => {
             setDiskUsageLoading(true)
-            window.context.getServerDiskUsage(id).then((result) => {
-                if (result.success && result.bytes !== undefined) {
-                    setDiskUsage(result.bytes)
-                }
-                setDiskUsageLoading(false)
-            })
-        }, 900)
-        return () => clearTimeout(timer)
-    }, [id])
-
-    // Server status subscriber
-    useEffect(() => {
-        if (!id) return
-        const unsubscribe = window.context.onServerStatus((update) => {
-            if (update.serverId === id) {
-                setServer((prev) => {
-                    if (!prev) return prev
-                    return {
-                        ...prev,
-                        status: update.status,
-                        players: update.players || prev.players,
-                    }
-                })
+            try {
+                const result = await window.context.getServerDiskUsage(id)
+                if (active && result.success && result.bytes !== undefined) setDiskUsage(result.bytes)
+            } catch {
+                if (active) setDiskUsage(null)
+            } finally {
+                if (active) setDiskUsageLoading(false)
             }
-        })
-        return unsubscribe
+        }, 900)
+        return () => { active = false; clearTimeout(timer) }
     }, [id])
 
     // Backup progress subscriber - Now receives detailed progress updates
@@ -1277,22 +1204,6 @@ export function ServerDetailPage() {
         }
     }, [id])
 
-    // Stats subscriber
-    useEffect(() => {
-        if (!id) return
-        const unsubscribe = window.context.onServerStats((s) => {
-            if (s.serverId === id) {
-                setStats(s)
-            }
-        })
-        return unsubscribe
-    }, [id])
-
-    // Reset stats when server goes offline
-    useEffect(() => {
-        if (!isOnline) setStats(null)
-    }, [isOnline])
-
     // Get local IP on mount
     useEffect(() => {
         window.context.getLocalIp().then(setLocalIp).catch(() => setLocalIp("localhost"))
@@ -1334,7 +1245,7 @@ export function ServerDetailPage() {
             setEulaDialogOpen(true)
             return
         }
-        if ((storeServer??server).proxyLink) { await doStartServer(false); return }
+        if (server.proxyLink) { await doStartServer(false); return }
         // Check if ngrok is enabled globally (not just per-server setting)
         const [ngrokEnabled, hasToken] = await Promise.all([
             window.context.isNgrokEnabled(), window.context.isNgrokAuthtokenConfigured(),
@@ -1352,7 +1263,6 @@ export function ServerDetailPage() {
         if (!id) return
         setStarting(true)
         setError(null)
-        setServer((prev) => prev ? { ...prev, status: "Starting" } : prev)
         useServerStore.getState().applyStatus({ serverId: id, status: "Starting" })
         const result = await window.context.startServer(id)
         if (!result.success) {
@@ -1360,8 +1270,8 @@ export function ServerDetailPage() {
             await refreshServers()
         } else if (withNgrok) {
             // Start ngrok tunnel after server starts
-            const port = properties.find(p => p.key === "server-port")?.value || "25565"
-            const ngrokResult = await window.context.startNgrok(id, parseInt(port, 10))
+            // The main process reads the current port under the network lock.
+            const ngrokResult = await window.context.startNgrok(id)
             if (!ngrokResult.success) {
                 setError(ngrokResult.error || "Failed to start ngrok tunnel")
             }
@@ -1370,20 +1280,20 @@ export function ServerDetailPage() {
     }
 
     useEffect(() => {
-        if (!shouldAutoStart || !id || !server || loading) return
+        if (!shouldAutoStart) return
         if (autoStartConsumedRef.current === id) return
         autoStartConsumedRef.current = id
         navigate(`/servers/${id}`, { replace: true })
         void handleStart()
-    }, [shouldAutoStart, id, server, loading])
+    }, [shouldAutoStart, id])
 
     const handleAcceptEula = async () => {
         if (!id) return
         setEulaDialogOpen(false)
         const result = await window.context.acceptEula(id)
         if (result.success) {
-            setServer((prev) => prev ? { ...prev, eulaAccepted: true } : prev)
-            if ((storeServer??server)?.proxyLink) { await doStartServer(false); return }
+            await refreshServers()
+            if (server?.proxyLink) { await doStartServer(false); return }
             
             // Check if ngrok is enabled globally and if we have a saved token
             const [ngrokEnabled, hasToken] = await Promise.all([
@@ -1457,8 +1367,7 @@ export function ServerDetailPage() {
             useNgrok: true
         })
         
-        // Update local state
-        setServer((prev) => prev ? { ...prev, useNgrok: true } : prev)
+        await refreshServers()
         
         // Start server with ngrok
         await doStartServer(true)
@@ -1492,17 +1401,10 @@ export function ServerDetailPage() {
         if (!id) return
         setStopping(true)
         setError(null)
-        setStats(null)
-        setServer((prev) => prev ? { ...prev, status: "Stopping", players: getOfflinePlayersString(prev.players) } : prev)
         useServerStore.getState().applyStatus({ serverId: id, status: "Stopping" })
         const result = await window.context.stopServer(id)
-        if (!result.success) {
-            setError(result.error || "Failed to stop server")
-            await refreshServers()
-        } else {
-            setServer((prev) => prev ? { ...prev, status: "Offline", players: getOfflinePlayersString(prev.players) } : prev)
-            await refreshServers()
-        }
+        if (!result.success) setError(result.error || "Failed to stop server")
+        await refreshServers()
         setStopping(false)
     }
 
@@ -1531,21 +1433,12 @@ export function ServerDetailPage() {
         setExporting(false)
     }
 
-    const handleLoadProperties = async () => {
-        if (!id) return
-        const props = await window.context.getServerProperties(id)
-        setProperties(props)
-        setPropsLoaded(true)
-    }
-
     const handleSaveProperties = async () => {
         if (!id) return
         setPropsSaving(true)
         const result = await window.context.saveServerProperties(id, properties)
         setPropsSaving(false)
         if (result.success) {
-            const nextServer = await window.context.getServer(id)
-            setServer(nextServer)
             await refreshServers()
             setPropsSuccess(true)
             safeTimeout(() => setPropsSuccess(false), 3000)
@@ -1732,61 +1625,6 @@ export function ServerDetailPage() {
         }
     }
 
-    const loadModrinthInstalls = useCallback(async () => {
-        if (!id || !modrinthContext) return
-        setModrinthInstallsLoading(true)
-        try {
-            const installs = await window.context.listModrinthInstalls(
-                id,
-                modrinthContext.projectType
-            )
-            setModrinthInstalls(installs)
-        } finally {
-            setModrinthInstallsLoading(false)
-        }
-    }, [id, modrinthContext])
-
-    // Load Modrinth installs for this server
-    useEffect(() => {
-        if (!id || !modrinthContext) return
-        loadModrinthInstalls()
-    }, [id, modrinthContext, loadModrinthInstalls])
-
-    const handleSearchModrinth = useCallback(async (pageOverride?: number) => {
-        if (!modrinthContext || !server) return
-        const page = pageOverride ?? modrinthPage
-        if (pageOverride != null) {
-            setModrinthPage(pageOverride)
-        }
-        setModrinthLoading(true)
-        setModrinthError(null)
-        try {
-            const result = await window.context.searchModrinth({
-                query: modrinthQuery.trim(),
-                projectType: modrinthContext.projectType,
-                loader: modrinthContext.loader,
-                gameVersion: server.framework === "Velocity" ? undefined : server.version,
-                limit: 20,
-                offset: page * 20,
-                sort: modrinthSort,
-            })
-            setModrinthResults(result.hits.filter(hit => (modrinthContext.projectType !== "mod" || supportsServer(hit.serverSide)) && (modrinthContext.loader !== "velocity" || hit.categories?.includes("velocity"))))
-            setModrinthTotalHits(result.totalHits)
-        } catch (err) {
-            const msg = err instanceof Error ? err.message : "Search failed"
-            setModrinthError(msg)
-        } finally {
-            setModrinthLoading(false)
-        }
-    }, [modrinthContext, modrinthQuery, modrinthPage, modrinthSort, server])
-
-    // Automatically load Modrinth results when tab is opened/context is available
-    useEffect(() => {
-        if (activeTab === "library" && modrinthContext && modrinthResults.length === 0 && !modrinthLoading && modrinthQuery === "") {
-            handleSearchModrinth(0)
-        }
-    }, [activeTab, modrinthContext, modrinthResults.length, modrinthLoading, modrinthQuery, handleSearchModrinth])
-
     const performInstallModrinth = async (target: ModrinthInstallTarget, versionId: string, approvedPlan?: string) => {
         if (!id || !modrinthContext || !server) return
         setModrinthInstalling((prev) => ({ ...prev, [target.projectId]: true }))
@@ -1819,6 +1657,7 @@ export function ServerDetailPage() {
             return
         }
         setModrinthDetailOpen(false)
+        const request = ++versionsRequest.current
         setModrinthInstallTarget(target)
         setFabricPreview(null)
         setFabricPreviewError("")
@@ -1842,6 +1681,7 @@ export function ServerDetailPage() {
         setModrinthVersionsLoading(true)
         try {
             const versions = await getModrinthVersionOptions(target.projectId)
+            if (request !== versionsRequest.current) return
             const defaultVersion = pickDefaultModrinthVersion(versions, server.framework === "Velocity" ? "" : server.version)
             setModrinthVersions(versions)
             setSelectedModrinthVersionId(defaultVersion?.id ?? "")
@@ -1849,10 +1689,11 @@ export function ServerDetailPage() {
                 setModrinthVersionsError("No builds were returned by Modrinth for this project.")
             }
         } catch (err) {
+            if (request !== versionsRequest.current) return
             const msg = err instanceof Error ? err.message : "Failed to load versions"
             setModrinthVersionsError(msg)
         } finally {
-            setModrinthVersionsLoading(false)
+            if (request === versionsRequest.current) setModrinthVersionsLoading(false)
         }
     }
 
@@ -1922,6 +1763,7 @@ export function ServerDetailPage() {
             setError("Modrinth project is missing an id.")
             return
         }
+        const request = ++detailsRequest.current
         setModrinthDetailOpen(true)
         setModrinthDetailError(null)
         const cached = modrinthDetailCacheRef.current.get(project.projectId)
@@ -1934,12 +1776,13 @@ export function ServerDetailPage() {
         setModrinthDetailLoading(true)
         try {
             const detail = await getModrinthDetail(project.projectId)
-            setModrinthDetail(detail)
+            if (request === detailsRequest.current) setModrinthDetail(detail)
         } catch (err) {
+            if (request !== detailsRequest.current) return
             const msg = err instanceof Error ? err.message : "Failed to load details"
             setModrinthDetailError(msg)
         } finally {
-            setModrinthDetailLoading(false)
+            if (request === detailsRequest.current) setModrinthDetailLoading(false)
         }
     }
 
@@ -1954,7 +1797,7 @@ export function ServerDetailPage() {
         setSettingsSaving(true)
         const result = await window.context.updateServerSettings(id, {
             ramMB: effectiveRam,
-            javaPath: javaPath.trim() || undefined,
+            javaPath: javaPath.trim(),
             backupConfig: {
                 enabled: autoBackupEnabled,
                 intervalHours: parseInt(backupInterval),
@@ -1963,20 +1806,11 @@ export function ServerDetailPage() {
         })
         setSettingsSaving(false)
         if (result.success) {
-            setServer((prev) =>
-                prev ? { 
-                    ...prev, 
-                    ramMB: effectiveRam, 
-                    javaPath: javaPath.trim() || undefined,
-                    backupConfig: {
-                        enabled: autoBackupEnabled,
-                        intervalHours: parseInt(backupInterval),
-                        lastBackupAt: server?.backupConfig?.lastBackupAt
-                    }
-                } : prev
-            )
+            await refreshServers()
             setSettingsSuccess(true)
             safeTimeout(() => setSettingsSuccess(false), 3000)
+        } else {
+            setError(result.error || "Failed to save settings")
         }
     }
 
@@ -2071,12 +1905,6 @@ export function ServerDetailPage() {
         navigate("/servers")
     }
 
-    const formatRam = (ramMB: number) => {
-        if (ramMB >= 1024 && ramMB % 1024 === 0) return `${ramMB / 1024} GB`
-        if (ramMB >= 1024) return `${(ramMB / 1024).toFixed(1)} GB`
-        return `${ramMB} MB`
-    }
-
     const filteredProperties = useMemo(() => {
         const needle = propsFilter.trim().toLowerCase()
         const visible: Array<{ prop: ServerProperty; index: number }> = []
@@ -2097,28 +1925,6 @@ export function ServerDetailPage() {
             .map((category) => ({ category, items: groups.get(category) ?? [] }))
             .filter((group) => group.items.length > 0)
     }, [filteredProperties])
-
-    const liveStats = storeStats ?? stats ?? null
-    const memoryMax = liveStats?.memoryMaxMB ?? server?.ramMB ?? null
-    const processMemory = liveStats?.processMemoryMB ?? null
-    const heapMemory = liveStats?.memoryUsedMB ?? null
-    const memoryUsed = processMemory ?? heapMemory
-    useEffect(() => {
-        setOverviewHistory([])
-    }, [id])
-
-    useEffect(() => {
-        if (!isOnline || !liveStats) return
-        const point = {
-            players: liveStats.playerCount,
-            memory: memoryUsed,
-            tps: liveStats.tps ?? 0,
-            storage: diskUsage,
-        }
-        setOverviewHistory((current) => (
-            [...current, point].slice(-36)
-        ))
-    }, [diskUsage, isOnline, liveStats, memoryUsed])
 
     const recommendedModrinthVersion = useMemo(
         () => (server ? pickRecommendedModrinthVersion(modrinthVersions, server.framework === "Velocity" ? "" : server.version) : undefined),
@@ -2154,22 +1960,6 @@ export function ServerDetailPage() {
                     : null
         : null
 
-    if (loading) {
-        return <ServerDetailSkeleton />
-    }
-
-    if (!server) {
-        return (
-            <section className="flex flex-1 flex-col items-center justify-center gap-4">
-                <p className="text-muted-foreground">Server not found</p>
-                <Button variant="ghost" onClick={() => navigate("/servers")}>
-                    <ArrowLeft className="h-4 w-4 mr-2" />
-                    Back to servers
-                </Button>
-            </section>
-        )
-    }
-
     return (
         <section className="mx-auto flex w-full max-w-[1200px] flex-col gap-0 pb-10">
             {/* Header */}
@@ -2193,7 +1983,7 @@ export function ServerDetailPage() {
                     {/* Name + meta */}
                     <div className="flex-1 min-w-0">
                         <div className="flex items-center justify-between gap-4">
-                            <h1 className="flex items-center gap-2 text-2xl font-bold tracking-tight">{server.name}{(storeServer??server).proxyLink && <Link2 className="h-4 w-4 text-primary" aria-label="Linked to Velocity" />}</h1>
+                            <h1 className="flex items-center gap-2 text-2xl font-bold tracking-tight">{server.name}{server.proxyLink && <Link2 className="h-4 w-4 text-primary" aria-label="Linked to Velocity" />}</h1>
                             <div className="flex items-center gap-2 shrink-0">
                                 <Button
                                     variant="ghost"
@@ -2255,7 +2045,7 @@ export function ServerDetailPage() {
                                 <Layers className="h-3 w-3" />
                                 {server.framework} {server.framework === "Fabric" ? (server.fabricLoaderVersion || "Loader unknown") : server.version}
                             </Badge>
-                            {(storeServer??server).proxyLink ? <button type="button" onClick={()=>navigate("/servers/"+(storeServer??server).proxyLink!.proxyId)} className="inline-flex items-center gap-1.5 rounded-md border border-border px-2 py-0.5 text-xs text-muted-foreground hover:text-foreground" title="Open proxy. Both online indicates process readiness, not a verified player session."><Link2 className="h-3 w-3"/>{linkedProxy?.name??"Velocity"}<span className={`h-1.5 w-1.5 rounded-full ${linkedProxy?.status==="Online"&&isOnline?"bg-emerald-500":"bg-muted-foreground/50"}`}/></button> : <Badge
+                            {server.proxyLink ? <button type="button" onClick={()=>navigate("/servers/"+server.proxyLink!.proxyId)} className="inline-flex items-center gap-1.5 rounded-md border border-border px-2 py-0.5 text-xs text-muted-foreground hover:text-foreground" title="Open proxy. Both online indicates process readiness, not a verified player session."><Link2 className="h-3 w-3"/>{linkedProxy?.name??"Velocity"}<span className={`h-1.5 w-1.5 rounded-full ${linkedProxy?.status==="Online"&&isOnline?"bg-emerald-500":"bg-muted-foreground/50"}`}/></button> : <Badge
                                 variant="outline"
                                 className="gap-1.5 font-normal text-muted-foreground cursor-pointer hover:text-foreground transition-colors"
                                 onClick={handleCopyIP}
@@ -2263,7 +2053,7 @@ export function ServerDetailPage() {
                                 <Globe className="h-3 w-3" />
                                 {ipCopied ? "Copied!" : `${server.framework === "Velocity" ? formatProxyConnectHost(properties.find(p => p.key === "server-ip")?.value || "127.0.0.1",localIp) : localIp}:${properties.find(p => p.key === "server-port")?.value || (server.framework === "Velocity" ? "25577" : "25565")}`}
                             </Badge>}
-                            {!(storeServer??server).proxyLink && isOnline && tunnelUrl && (
+                            {!server.proxyLink && isOnline && tunnelUrl && (
                                 <Badge
                                     variant="outline"
                                     className="gap-1.5 font-normal text-primary cursor-pointer hover:text-primary/80 transition-colors border-primary/30"
@@ -2312,55 +2102,21 @@ export function ServerDetailPage() {
                 {/* Overview Tab */}
                 <TabsContent value="overview" className="mt-0 px-8 pt-6">
                     {/* Live metrics */}
-                    <div className="mb-4 grid grid-cols-2 gap-3 xl:grid-cols-4">
-                        <DitherMetricTile
-                            label="Players now"
-                            value={isOnline && (server.framework !== "Velocity" || liveStats?.playersKnown) ? (liveStats?.playerCount ?? 0) : "-"}
-                            suffix={isOnline && server.framework !== "Velocity" ? "/ " + (liveStats?.maxPlayers ?? 20) : undefined}
-                            detail={isOnline ? server.framework === "Velocity" ? liveStats?.playersKnown ? "Players connected to proxy" : "Waiting for proxy player count" : "Live player count" : "Server offline"}
-                            data={server.framework === "Velocity" && !liveStats?.playersKnown ? [] : overviewHistory.map((point) => point.players)}
-                            color="blue"
-                            trendIntent="higher"
-                        />
-                        <DitherMetricTile
-                            label="Memory usage"
-                            value={isOnline && memoryUsed != null ? formatRam(memoryUsed) : "-"}
-                            detail={isOnline && memoryUsed != null
-                                ? (processMemory != null ? "Process RAM · " : "JVM heap · ") + formatRam(memoryMax ?? server.ramMB) + " heap limit"
-                                : isOnline ? "Waiting for memory sample" : formatRam(server.ramMB) + " heap limit"}
-                            data={overviewHistory.map((point) => point.memory).filter((value): value is number => value != null)}
-                            trendFormatter={formatRam}
-                            color="purple"
-                            trendIntent="lower"
-                        />
-                        <DitherMetricTile
-                            label={server.framework === "Velocity" ? "Proxy runtime" : "Tick rate"}
-                            value={server.framework === "Velocity" ? currentStatus : isOnline && liveStats?.tps != null ? liveStats.tps.toFixed(1) : "-"}
-                            suffix={server.framework === "Velocity" ? undefined : liveStats?.tpsSource === "estimated" ? "est. TPS" : "TPS"}
-                            detail={server.framework === "Velocity" ? "No Minecraft tick loop" : liveStats?.tpsSource === "estimated" ? "Estimated from tick duration" : isOnline && liveStats?.tps == null ? "Waiting for server tick data" : "20.0 is ideal"}
-                            data={overviewHistory.map((point) => point.tps).filter((value) => value > 0)}
-                            color="green"
-                            precision={1}
-                            trendIntent="higher"
-                        />
-                        <DitherMetricTile
-                            label="Storage"
-                            value={diskUsage !== null ? formatBytes(diskUsage) : diskUsageLoading ? "..." : "-"}
-                            detail="Server files on disk"
-                            data={overviewHistory.map((point) => point.storage).filter((value): value is number => value != null)}
-                            trendFormatter={formatBytes}
-                            trendThreshold={1024}
-                            showChart={false}
-                            trendIntent="neutral"
-                        />
-                    </div>
+                    <ServerOverviewMetrics
+                        serverId={id}
+                        framework={server.framework}
+                        ramMB={server.ramMB}
+                        currentStatus={currentStatus}
+                        diskUsage={diskUsage}
+                        diskUsageLoading={diskUsageLoading}
+                    />
                     {/* Console - isolated component with its own state */}
-                    <ConsoleTab serverId={id || ""} isOnline={isOnline} />
+                    <ConsoleTab serverId={id} isOnline={isOnline} />
                 </TabsContent>
 
                 {/* Properties Tab */}
                 <TabsContent value="properties" className="mt-0 px-8 pt-6">
-                    {server.framework==="Velocity" ? <VelocityPropertiesTab key={server.id} server={storeServer??server} onSaved={handleLoadProperties} /> : <Card>
+                    {server.framework==="Velocity" ? <VelocityPropertiesTab key={server.id} server={server} onSaved={handleLoadProperties} /> : <Card>
                         <CardHeader className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
                             <div>
                                 <CardTitle>Server Properties</CardTitle>
@@ -2435,6 +2191,7 @@ export function ServerDetailPage() {
                                                                 onChange={(e) => {
                                                                     const updated = [...properties]
                                                                     updated[index] = { ...updated[index], value: e.target.value }
+                                                                    ++propertiesRequest.current
                                                                     setProperties(updated)
                                                                 }}
                                                                 className="h-8 font-mono text-xs"
@@ -2674,7 +2431,6 @@ export function ServerDetailPage() {
                                             value={modrinthQuery}
                                             onChange={(e) => {
                                                 setModrinthQuery(e.target.value)
-                                                setModrinthPage(0)
                                             }}
                                             onKeyDown={(e) => {
                                                 if (e.key === "Enter") {
@@ -2686,7 +2442,6 @@ export function ServerDetailPage() {
                                         />
                                         <Select value={modrinthSort} onValueChange={(value) => {
                                             setModrinthSort(value as typeof modrinthSort)
-                                            setModrinthPage(0)
                                         }}>
                                             <SelectTrigger className="h-9 w-[140px]">
                                                 <SelectValue />
@@ -2979,6 +2734,7 @@ export function ServerDetailPage() {
                                     <Button
                                         size="sm"
                                         variant="ghost"
+                                        aria-label="Refresh installed content"
                                         onClick={loadModrinthInstalls}
                                         disabled={modrinthInstallsLoading}
                                     >
@@ -2986,11 +2742,12 @@ export function ServerDetailPage() {
                                     </Button>
                                 </CardHeader>
                                 <CardContent className="flex flex-col gap-2 pt-4">
+                                    {installsError && <p role="alert" className="text-sm text-destructive">{installsError}</p>}
                                     {modrinthInstallsLoading ? (
                                         <div className="flex items-center justify-center py-10">
                                             <Spinner className="text-primary" />
                                         </div>
-                                    ) : modrinthInstalls.length === 0 ? (
+                                    ) : installsError && !modrinthInstalls.length ? null : modrinthInstalls.length === 0 ? (
                                         <div className="rounded-lg border border-dashed border-border bg-background/40 px-3 py-8 text-center text-xs text-muted-foreground">
                                             No installs yet.
                                         </div>
@@ -3400,10 +3157,7 @@ export function ServerDetailPage() {
                     )}
 
                     {server.framework === "Fabric" && (
-                        <FabricLoaderSettings key={server.id} server={server} onUpdated={async () => {
-                            setServer(await window.context.getServer(server.id))
-                            await refreshServers()
-                        }} />
+                        <FabricLoaderSettings key={server.id} server={server} onUpdated={refreshServers} />
                     )}
 
                     {/* Section: General */}

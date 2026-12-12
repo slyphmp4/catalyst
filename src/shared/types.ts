@@ -450,7 +450,7 @@ export type StartNgrokResult = {
 };
 
 export type InstallNgrokFn = () => Promise<InstallNgrokResult>;
-export type StartNgrokFn = (serverId: string, port: number) => Promise<StartNgrokResult>;
+export type StartNgrokFn = (serverId: string, port?: number) => Promise<StartNgrokResult>;
 export type StopNgrokFn = (serverId: string) => Promise<{ success: boolean; error?: string }>;
 export type GetNgrokStatusFn = (serverId: string) => Promise<NgrokStatus>;
 export type OnNgrokUrlChangedFn = (handler: (info: NgrokTunnelInfo) => void) => () => void;
