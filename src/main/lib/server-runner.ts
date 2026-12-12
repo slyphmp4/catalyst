@@ -2,7 +2,8 @@ import { acquireServerLifecycleLock } from "./server-lifecycle-lock";
 import { parsePlayerSignal, applyPlayerSignal } from "./player-signal";
 import { assertNoPendingRestore } from "./restore-guard";
 import { BrowserWindow } from "electron";
-import { spawn, ChildProcess, execFile } from "child_process";
+import { spawn, ChildProcess } from "child_process";
+import { getProcessMemoryMB } from "./process-memory";
 import { ConsoleLine, ServerStats, ServerStatusUpdate } from "@shared/types";
 import { getServer, getServers, getServerProperties, updateServerStatus, updateServerSettings, installCatalystPlugin } from "./server-manager";
 import { getRequiredJavaVersion, ensureJavaInstalled, getJavaHome } from "./java-manager";
@@ -18,7 +19,6 @@ const serverStatsTimers = new Map<string, ReturnType<typeof setInterval>>();
 const serverSaveTimers = new Map<string, ReturnType<typeof setInterval>>();
 const serverStatsData = new Map<string, ServerStats>();
 const serverReady = new Map<string, boolean>();
-const lastMemCommandAt = new Map<string, number>();
 const serverLogs = new Map<string, ConsoleLine[]>();
 const serverRestarting = new Map<string, boolean>(); // Track if server is restarting
 const MAX_LOG_LINES = 500;
@@ -52,7 +52,6 @@ const disableInServerStats = new Map<string, boolean>();
 
 const IN_SERVER_STATS_FRAMEWORKS = new Set(["Paper", "Purpur"]);
 const STATS_POLL_INTERVAL_MS = 10000;
-const PROCESS_MEMORY_POLL_INTERVAL_MS = 30000;
 
 function writeServerCommand(child: ChildProcess, command: string): boolean {
   if (!child.stdin || child.stdin.destroyed) {
@@ -206,7 +205,6 @@ function parseStatsFromLine(serverId: string, line: string, mainWindow: BrowserW
   if (memCurrentMatch) {
     stats.memoryUsedMB = parseInt(memCurrentMatch[1].replace(/,/g, ""), 10);
     stats.memoryMaxMB = parseInt(memCurrentMatch[2].replace(/,/g, ""), 10);
-    lastMemCommandAt.set(serverId, Date.now());
   }
 
   const memUsageMatch = normalizedLine.match(/Memory usage:\s*([\d,]+)\s*MB(?:\s*\/\s*([\d,]+)\s*MB)?/i);
@@ -215,7 +213,6 @@ function parseStatsFromLine(serverId: string, line: string, mainWindow: BrowserW
     if (memUsageMatch[2]) {
       stats.memoryMaxMB = parseInt(memUsageMatch[2].replace(/,/g, ""), 10);
     }
-    lastMemCommandAt.set(serverId, Date.now());
   }
 
   const memFreeMatch = normalizedLine.match(/Free memory:\s*([\d,]+)\s*MB\s*\/\s*Total:\s*([\d,]+)\s*MB\s*\/\s*Max:\s*([\d,]+)\s*MB/i);
@@ -225,7 +222,6 @@ function parseStatsFromLine(serverId: string, line: string, mainWindow: BrowserW
     const maxMB = parseInt(memFreeMatch[3].replace(/,/g, ""), 10);
     stats.memoryUsedMB = Math.max(0, totalMB - freeMB);
     stats.memoryMaxMB = maxMB;
-    lastMemCommandAt.set(serverId, Date.now());
   }
 
   // Alternative format: "Allocated memory: X MB / Max memory: Y MB"
@@ -237,51 +233,6 @@ function parseStatsFromLine(serverId: string, line: string, mainWindow: BrowserW
   if (memMaxMatch) {
     stats.memoryMaxMB = parseInt(memMaxMatch[1].replace(/,/g, ""), 10);
   }
-}
-
-/**
- * Get memory usage (in MB) of a process by PID using OS-level tools.
- * Works on Windows (tasklist) and Unix (ps).
- */
-function getProcessMemoryMB(pid: number): Promise<number | null> {
-  // Validate PID is a positive integer to prevent injection
-  if (!Number.isInteger(pid) || pid <= 0) {
-    return Promise.resolve(null);
-  }
-
-  return new Promise((resolve) => {
-    if (process.platform === "win32") {
-      execFile(
-        "tasklist",
-        ["/FI", `PID eq ${pid}`, "/FO", "CSV", "/NH"],
-        { timeout: 5000 },
-        (err, stdout) => {
-          if (err) return resolve(null);
-          // Output format: "java.exe","1234","Console","1","123,456 K"
-          const match = stdout.match(/"([0-9,\.]+)\s*K"/);
-          if (match) {
-            const kb = parseInt(match[1].replace(/[.,]/g, ""), 10);
-            resolve(Math.round(kb / 1024));
-          } else {
-            resolve(null);
-          }
-        }
-      );
-    } else {
-      // macOS / Linux: use ps to get RSS in KB
-      execFile(
-        "ps",
-        ["-o", "rss=", "-p", String(pid)],
-        { timeout: 5000 },
-        (err, stdout) => {
-          if (err) return resolve(null);
-          const kb = parseInt(stdout.trim(), 10);
-          if (isNaN(kb)) return resolve(null);
-          resolve(Math.round(kb / 1024));
-        }
-      );
-    }
-  });
 }
 
 function startStatsPolling(
@@ -297,71 +248,43 @@ function startStatsPolling(
     tps: null,
     memoryUsedMB: null,
     memoryMaxMB: ramMB,
+    processMemoryMB: null,
     onlinePlayers: [],
     playerCount: 0,
     maxPlayers: 20,
   });
 
-  // Poll often enough that the UI feels live while staying light on CPU.
-  const timer = setInterval(async () => {
-    const stats = serverStatsData.get(serverId);
-    if (!stats) return;
-
-    // Always poll process memory (works even before server is fully ready)
+  // Keep the OS memory sample independent of TPS/list requests and JVM heap data.
+  let memoryInFlight = false;
+  const pollMemory = async () => {
     const child = runningServers.get(serverId);
-    if (child && child.pid) {
-      const lastMemAt = lastMemCommandAt.get(serverId) ?? 0;
-      const allowProcessMemory = Date.now() - lastMemAt > PROCESS_MEMORY_POLL_INTERVAL_MS;
-      if (allowProcessMemory) {
-        const memMB = await getProcessMemoryMB(child.pid);
-        lastMemCommandAt.set(serverId, Date.now());
-        if (memMB !== null) {
-          stats.memoryUsedMB = memMB;
-        }
-      }
-    }
-
-    if (runningServers.get(serverId) !== child || serverStatsData.get(serverId) !== stats) return;
-    if (!serverReady.get(serverId)) {
-      // Still send stats update (even without TPS data)
+    const stats = serverStatsData.get(serverId);
+    if (memoryInFlight || !child?.pid || !stats) return;
+    memoryInFlight = true;
+    try {
+      const memory = await getProcessMemoryMB(child.pid);
+      if (runningServers.get(serverId) !== child || serverStatsData.get(serverId) !== stats) return;
+      stats.processMemoryMB = memory;
       sendStats(mainWindow, { ...stats });
-      return;
-    }
+    } catch (error) {
+      console.warn("Could not read server process memory:", error);
+    } finally { memoryInFlight = false; }
+  };
 
-    if (child && child.stdin && !child.stdin.destroyed) {
+  const poll = () => {
+    const stats = serverStatsData.get(serverId);
+    const child = runningServers.get(serverId);
+    if (!stats || !child) return;
+    if (serverReady.get(serverId) && child.stdin && !child.stdin.destroyed) {
       internalPollUntil.set(serverId, Date.now() + 12000);
       writeServerCommand(child, "list");
-      if (canUseInServerStats(serverId, framework)) {
-        child.stdin.write("tps\n");
-        // child.stdin.write("memory\n");
-      }
+      if (canUseInServerStats(serverId, framework)) writeServerCommand(child, "tps");
     }
-
-    // Send current stats to renderer
     sendStats(mainWindow, { ...stats });
-  }, STATS_POLL_INTERVAL_MS);
-
-  serverStatsTimers.set(serverId, timer);
-
-  // Send initial stats immediately
-  const stats = serverStatsData.get(serverId);
-  if (stats) {
-    const child = runningServers.get(serverId);
-    if (child && child.pid) {
-      if (!canUseInServerStats(serverId, framework)) {
-        getProcessMemoryMB(child.pid).then((memMB) => {
-          if (memMB !== null) {
-            stats.memoryUsedMB = memMB;
-          }
-          sendStats(mainWindow, { ...stats });
-        });
-      } else {
-        sendStats(mainWindow, { ...stats });
-      }
-    } else {
-      sendStats(mainWindow, { ...stats });
-    }
-  }
+    void pollMemory();
+  };
+  serverStatsTimers.set(serverId, setInterval(poll, STATS_POLL_INTERVAL_MS));
+  poll();
 }
 
 function stopStatsPolling(serverId: string): void {
@@ -374,7 +297,6 @@ function stopStatsPolling(serverId: string): void {
   serverReady.delete(serverId);
   internalPollUntil.delete(serverId);
   userStatsBypassUntil.delete(serverId);
-  lastMemCommandAt.delete(serverId);
   disableInServerStats.delete(serverId);
 }
 

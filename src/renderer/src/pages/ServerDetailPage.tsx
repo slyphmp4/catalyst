@@ -41,6 +41,7 @@ import {
 } from "@/components/ui/alert-dialog"
 import { Spinner } from "@/components/ui/spinner"
 import { DitherMetricTile } from "@/components/DitherMetricTile"
+import { formatBytes } from "@/utils/format-bytes"
 import {
     Tooltip,
     TooltipContent,
@@ -1004,9 +1005,9 @@ export function ServerDetailPage() {
     const [diskUsageLoading, setDiskUsageLoading] = useState(false)
     const [overviewHistory, setOverviewHistory] = useState<Array<{
         players: number
-        memory: number
+        memory: number | null
         tps: number
-        storage: number
+        storage: number | null
     }>>([])
 
     // Track all auto-clearing timeouts so they can be cleaned up on unmount
@@ -2055,21 +2056,6 @@ export function ServerDetailPage() {
         return `${ramMB} MB`
     }
 
-    const formatBytes = (bytes: number) => {
-        if (bytes >= 1073741824) { // GB
-            const gb = bytes / 1073741824
-            return gb % 1 === 0 ? `${gb} GB` : `${gb.toFixed(2)} GB`
-        }
-        if (bytes >= 1048576) { // MB
-            const mb = bytes / 1048576
-            return mb % 1 === 0 ? `${mb} MB` : `${mb.toFixed(1)} MB`
-        }
-        if (bytes >= 1024) { // KB
-            return `${(bytes / 1024).toFixed(1)} KB`
-        }
-        return `${bytes} B`
-    }
-
     const filteredProperties = useMemo(() => {
         const needle = propsFilter.trim().toLowerCase()
         const visible: Array<{ prop: ServerProperty; index: number }> = []
@@ -2093,11 +2079,9 @@ export function ServerDetailPage() {
 
     const liveStats = storeStats ?? stats ?? null
     const memoryMax = liveStats?.memoryMaxMB ?? server?.ramMB ?? null
-    const memoryUsed = liveStats?.memoryUsedMB ?? null
-    const memoryPercent =
-        memoryUsed != null && memoryMax
-            ? Math.min(100, Math.max(0, Math.round((memoryUsed / memoryMax) * 100)))
-            : null
+    const processMemory = liveStats?.processMemoryMB ?? null
+    const heapMemory = liveStats?.memoryUsedMB ?? null
+    const memoryUsed = processMemory ?? heapMemory
     useEffect(() => {
         setOverviewHistory([])
     }, [id])
@@ -2106,14 +2090,14 @@ export function ServerDetailPage() {
         if (!isOnline || !liveStats) return
         const point = {
             players: liveStats.playerCount,
-            memory: memoryPercent ?? 0,
+            memory: memoryUsed,
             tps: liveStats.tps ?? 0,
-            storage: diskUsage ?? 0,
+            storage: diskUsage,
         }
         setOverviewHistory((current) => (
             [...current, point].slice(-36)
         ))
-    }, [diskUsage, isOnline, liveStats, memoryPercent])
+    }, [diskUsage, isOnline, liveStats, memoryUsed])
 
     const recommendedModrinthVersion = useMemo(
         () => (server ? pickRecommendedModrinthVersion(modrinthVersions, server.version) : undefined),
@@ -2312,14 +2296,12 @@ export function ServerDetailPage() {
                         />
                         <DitherMetricTile
                             label="Memory usage"
-                            value={isOnline && memoryPercent != null ? memoryPercent : "-"}
-                            suffix={isOnline && memoryPercent != null ? "%" : undefined}
-                            detail={
-                                isOnline && memoryUsed != null
-                                    ? memoryUsed + " MB / " + (memoryMax ?? "?") + " MB"
-                                    : formatRam(server.ramMB) + " heap limit"
-                            }
-                            data={overviewHistory.map((point) => point.memory)}
+                            value={isOnline && memoryUsed != null ? formatRam(memoryUsed) : "-"}
+                            detail={isOnline && memoryUsed != null
+                                ? (processMemory != null ? "Process RAM · " : "JVM heap · ") + formatRam(memoryMax ?? server.ramMB) + " heap limit"
+                                : isOnline ? "Waiting for memory sample" : formatRam(server.ramMB) + " heap limit"}
+                            data={overviewHistory.map((point) => point.memory).filter((value): value is number => value != null)}
+                            trendFormatter={formatRam}
                             color="purple"
                             trendIntent="lower"
                         />
@@ -2337,7 +2319,9 @@ export function ServerDetailPage() {
                             label="Storage"
                             value={diskUsage !== null ? formatBytes(diskUsage) : diskUsageLoading ? "..." : "-"}
                             detail="Server files on disk"
-                            data={overviewHistory.map((point) => point.storage)}
+                            data={overviewHistory.map((point) => point.storage).filter((value): value is number => value != null)}
+                            trendFormatter={formatBytes}
+                            trendThreshold={1024}
                             showChart={false}
                             trendIntent="neutral"
                         />

@@ -205,8 +205,11 @@ export type ServerStatusUpdate = {
 export type ServerStats = {
   serverId: string;
   tps: number | null;
+  /** JVM heap usage, when reported by the server. */
   memoryUsedMB: number | null;
   memoryMaxMB: number | null;
+  /** Resident Java process memory (RSS / Windows working set), not heap usage. */
+  processMemoryMB?: number | null;
   onlinePlayers: string[];
   playerCount: number;
   maxPlayers: number;
