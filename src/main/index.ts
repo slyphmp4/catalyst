@@ -674,6 +674,7 @@ app.whenReady().then(() => {
       const server = await getServer(id);
       if (!server) return { success: false, error: "Server not found" };
       await assertNoPendingRestore(server.serverPath);
+      if (server.framework === "Velocity" && (isRunning(id) || isBackupInProgress(id) || server.status !== "Offline")) throw new Error("Stop Velocity before changing plugins");
       return await removeModrinthInstall(server.serverPath, projectId);
     } catch (error) {
       return { success: false, error: error instanceof Error ? error.message : String(error) };

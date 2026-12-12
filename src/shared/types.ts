@@ -212,6 +212,8 @@ export type ServerStats = {
   /** Resident Java process memory (RSS / Windows working set), not heap usage. */
   processMemoryMB?: number | null;
   onlinePlayers: string[];
+  /** False when a proxy has not returned readable player telemetry. */
+  playersKnown?: boolean;
   playerCount: number;
   maxPlayers: number;
 };

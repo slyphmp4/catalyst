@@ -41,7 +41,7 @@ export const useServerStore = create<ServerStore>((set) => ({
         const local = state.servers.find(item => item.id === server.id)
         const current = local && (statusRevisions.get(server.id) ?? 0) > revision ? { ...server, status: local.status, players: local.players } : server
         const stats = state.stats[server.id]
-        return current.status === "Online" && stats ? { ...current, players: `${stats.playerCount}/${stats.maxPlayers}` } : current
+        return current.status === "Online" && stats && stats.playersKnown !== false ? { ...current, players: `${stats.playerCount}/${stats.maxPlayers}` } : current
       }), loaded: true }))
     } catch {
       set({ loaded: true })
@@ -80,7 +80,7 @@ export const useServerStore = create<ServerStore>((set) => ({
       if (server?.status === "Offline" || server?.status === "Stopping") return state
       return ({
       stats: { ...state.stats, [stats.serverId]: stats },
-      servers: state.servers.map(server => server.id === stats.serverId && server.status === "Online" ? { ...server, players: `${stats.playerCount}/${stats.maxPlayers}` } : server),
+      servers: state.servers.map(server => server.id === stats.serverId && server.status === "Online" && stats.playersKnown !== false ? { ...server, players: `${stats.playerCount}/${stats.maxPlayers}` } : server),
     })}),
 
   removeServer: (id) =>

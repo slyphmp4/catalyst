@@ -22,7 +22,7 @@ import {
   ServerRecord,
 } from "@shared/types";
 import { getRequiredJavaVersion, ensureJavaInstalled } from "./java-manager";
-import { resolveVelocityDownload } from "./velocity-download";
+import { resolveVelocityDownload, downloadVelocityArtifact, type VelocityArtifact } from "./velocity-download";
 import { initializeVelocityConfig, readVelocityConnection, selectVelocityPort } from "./velocity-config";
 import { recommendVelocityHeapMB, velocityJavaMajor, velocityJavaArgs } from "@shared/velocity-policy";
 import {
@@ -727,6 +727,8 @@ export async function createServer(
     mainWindow.webContents.send("serverCreationProgress", progress);
   };
 
+  let createdDirectory: string | undefined;
+  let persisted = false;
   try {
     const isProxy = params.framework === "Velocity";
     const heap = isProxy ? recommendVelocityHeapMB() : clampRam(params.ramMB);
@@ -753,7 +755,9 @@ export async function createServer(
     }
 
     sendProgress({ stage: "creating-folder", message: "Creating server folder...", percent: 5 });
-    await fs.mkdir(finalDir, { recursive: true });
+    await fs.mkdir(SERVERS_DIR, { recursive: true });
+    await fs.mkdir(finalDir, { recursive: false });
+    createdDirectory = finalDir;
 
     // 2. Resolve framework download URL
     sendProgress({ stage: "downloading", message: `Resolving ${params.framework} ${params.version} download...`, percent: 8 });
@@ -790,7 +794,7 @@ export async function createServer(
       downloadInfo.jarFile === "server.jar" ? "server.jar" : downloadInfo.jarFile
     );
     const jarPath = path.join(finalDir, destFilename);
-    await downloadFile(downloadInfo.url, jarPath, (downloaded, total) => {
+    const onDownloadProgress = (downloaded: number, total: number) => {
       const downloadedMB = (downloaded / 1024 / 1024).toFixed(1);
       
       if (total > 0) {
@@ -819,7 +823,9 @@ export async function createServer(
           bytesTotal: 0,
         });
       }
-    }, downloadInfo.hashes);
+    };
+    if (isProxy) await downloadVelocityArtifact(downloadInfo as VelocityArtifact, jarPath, onDownloadProgress);
+    else await downloadFile(downloadInfo.url, jarPath, onDownloadProgress, downloadInfo.hashes);
 
     if (isProxy) {
       const used = new Set<number>();
@@ -876,11 +882,14 @@ export async function createServer(
     sendProgress({ stage: "writing-files", message: "Saving server configuration...", percent: 95 });
     const servers = await loadServerList();
     servers.push(serverRecord);
+    // Once persistence begins, retain the directory if storage reports an uncertain result.
+    persisted = true;
     await saveServerList(servers);
 
     sendProgress({ stage: "done", message: "Server created successfully!", percent: 100 });
     return { success: true, server: serverRecord };
   } catch (err) {
+    if (createdDirectory && !persisted) await fs.rm(createdDirectory,{recursive:true,force:true}).catch(console.warn);
     const errorMessage = err instanceof Error ? err.message : "Unknown error occurred";
     sendProgress({ stage: "error", message: errorMessage, percent: 0 });
     return { success: false, error: errorMessage };

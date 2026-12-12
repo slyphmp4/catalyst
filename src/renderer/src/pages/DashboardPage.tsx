@@ -168,7 +168,7 @@ function ServerRow({ server, stats }: { server: ServerRecord; stats?: ServerStat
             </div>
 
             <div className="font-data text-[12.5px] text-foreground">
-                {online ? `${players.current}${players.max ? ` / ${players.max}` : ""}` : "—"}
+                {online && server.framework === "Velocity" ? (stats?.playersKnown ? stats.playerCount : "—") : online ? `${players.current}${players.max ? ` / ${players.max}` : ""}` : "—"}
             </div>
 
             <div>
@@ -277,6 +277,7 @@ export function DashboardPage() {
     const totalPlayers = useMemo(
         () =>
             runningServers.reduce((sum, server) => {
+                if (server.framework === "Velocity") return sum // Avoid counting the same players again through the proxy.
                 const liveStats = stats[server.id]
                 if (liveStats) return sum + liveStats.playerCount
                 return sum + parsePlayers(server.players).current
@@ -381,7 +382,7 @@ export function DashboardPage() {
                         <HeroStat label="Running" value={runningServers.length} active={runningServers.length > 0} />
                     </motion.div>
                     <motion.div variants={dashboardItem}>
-                        <HeroStat label="Players online" value={totalPlayers} active={totalPlayers > 0} />
+                        <HeroStat label="Game server players" value={totalPlayers} active={totalPlayers > 0} />
                     </motion.div>
                     <motion.div variants={dashboardItem}>
                         <HeroStat

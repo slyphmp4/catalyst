@@ -1,6 +1,7 @@
 import path from "path";
 import fs from "fs/promises";
 import crypto from "crypto";
+import { assertVelocityPluginJar } from "./velocity-plugin";
 import { downloadModrinthFile } from "./modrinth-download";
 import { planFabricDependencies, type DependencyReference } from "./modrinth-dependency-resolver";
 import { assertFabricModCompatibility, type FabricRuntime } from "./fabric-mod-compatibility";
@@ -714,6 +715,7 @@ async function installVersionWithDependencies(
       if (!pending) {
         const installedFile = resolveSafeServerPath(serverPath, path.join(getInstallFolder(alreadyInstalled.projectType), alreadyInstalled.fileName));
         await assertRegularServerFile(installedFile);
+        if (request.loader === "velocity") await assertVelocityPluginJar(installedFile);
       }
       continue;
     }
@@ -743,7 +745,9 @@ async function installVersionWithDependencies(
     );
   }
 
-  const file = version.files.find((f) => f.primary) ?? version.files[0];
+  const velocityFiles = request.loader === "velocity" ? version.files.filter(file => /(?:^|[-_.])velocity(?:[-_.]|$)/i.test(file.filename) && file.filename.toLowerCase().endsWith(".jar")) : [];
+  if (velocityFiles.length > 1 && velocityFiles.filter(file => file.primary).length !== 1) throw new Error("Multiple Velocity JARs; select an unambiguous release");
+  const file = velocityFiles.find(file => file.primary) ?? velocityFiles[0] ?? version.files.find((f) => f.primary) ?? version.files[0];
   if (!file) {
     throw new Error("No downloadable file available");
   }
@@ -758,6 +762,7 @@ async function installVersionWithDependencies(
   const target = { fileName, filePath: resolveSafeServerPath(serverPath, path.join(getInstallFolder(request.projectType), fileName)) };
   const staged = path.join(transactionDir, "download-" + changes.length);
   await downloadModrinthFile(file.url, staged, file.hashes, file.size);
+  if (request.loader === "velocity") await assertVelocityPluginJar(staged);
   changes.push({
     previous: existing ? getSafeInstallPath(installDir, existing.fileName).filePath : undefined,
     target: target.filePath,

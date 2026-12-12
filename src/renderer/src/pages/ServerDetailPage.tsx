@@ -1320,6 +1320,7 @@ export function ServerDetailPage() {
 
     const handleStart = async () => {
         if (!id || !server) return
+        if (server.framework === "Velocity") { await doStartServer(false); return }
         // Check if EULA needs to be accepted (new servers or servers where it hasn't been accepted)
         // Treat eulaAccepted === undefined as true for backward compatibility with existing servers
         if (server.eulaAccepted === false) {
@@ -1458,7 +1459,7 @@ export function ServerDetailPage() {
     }
 
     const handleCopyIP = async () => {
-        const port = properties.find(p => p.key === "server-port")?.value || "25565"
+        const port = properties.find(p => p.key === "server-port")?.value || (server?.framework === "Velocity" ? "25577" : "25565")
         const address = `${server?.framework === "Velocity" ? (properties.find(p => p.key === "server-ip")?.value || "127.0.0.1") : localIp}:${port}`
         await navigator.clipboard.writeText(address)
         setIpCopied(true)
@@ -1756,7 +1757,7 @@ export function ServerDetailPage() {
                 offset: page * 20,
                 sort: modrinthSort,
             })
-            setModrinthResults(result.hits.filter(hit => modrinthContext.projectType !== "mod" || supportsServer(hit.serverSide)))
+            setModrinthResults(result.hits.filter(hit => (modrinthContext.projectType !== "mod" || supportsServer(hit.serverSide)) && (modrinthContext.loader !== "velocity" || hit.categories?.includes("velocity"))))
             setModrinthTotalHits(result.totalHits)
         } catch (err) {
             const msg = err instanceof Error ? err.message : "Search failed"
@@ -2299,10 +2300,10 @@ export function ServerDetailPage() {
                     <div className="mb-4 grid grid-cols-2 gap-3 xl:grid-cols-4">
                         <DitherMetricTile
                             label="Players now"
-                            value={isOnline ? (liveStats?.playerCount ?? 0) : "-"}
-                            suffix={isOnline ? "/ " + (liveStats?.maxPlayers ?? 20) : undefined}
-                            detail={isOnline ? "Live player count" : "Server offline"}
-                            data={overviewHistory.map((point) => point.players)}
+                            value={isOnline && (server.framework !== "Velocity" || liveStats?.playersKnown) ? (liveStats?.playerCount ?? 0) : "-"}
+                            suffix={isOnline && server.framework !== "Velocity" ? "/ " + (liveStats?.maxPlayers ?? 20) : undefined}
+                            detail={isOnline ? server.framework === "Velocity" ? liveStats?.playersKnown ? "Players connected to proxy" : "Waiting for proxy player count" : "Live player count" : "Server offline"}
+                            data={server.framework === "Velocity" && !liveStats?.playersKnown ? [] : overviewHistory.map((point) => point.players)}
                             color="blue"
                             trendIntent="higher"
                         />
@@ -2726,7 +2727,7 @@ export function ServerDetailPage() {
                                     ) : (
                                         <div className="max-h-[680px] overflow-auto pr-2 custom-scrollbar">
                                             <div className="flex flex-col gap-3">
-                                                {modrinthResults.map((hit) => (
+                                                {modrinthResults.filter(hit => server.framework !== "Velocity" || hit.categories?.includes("velocity")).map((hit) => (
                                                 <div
                                                     key={hit.projectId}
                                                     className="group relative flex w-full cursor-pointer items-stretch gap-3 rounded-lg border border-border bg-card p-3 transition-colors hover:bg-muted/45"
