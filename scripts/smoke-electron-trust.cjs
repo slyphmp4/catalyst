@@ -6,6 +6,9 @@ const os = require("node:os");
 const assert = require("node:assert/strict");
 
 const root = path.resolve(__dirname, "..");
+const expectedElectron = require(path.join(root, "package.json")).devDependencies.electron;
+assert.equal(process.versions.electron, expectedElectron, "Smoke test must run the pinned Electron runtime");
+console.log("Verified Electron runtime:", process.versions.electron, "Chromium:", process.versions.chrome, "Node:", process.versions.node);
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), "catalyst-electron-smoke-"));
 app.setPath("userData", profile);
 delete process.env.ELECTRON_RENDERER_URL;
