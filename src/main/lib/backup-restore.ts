@@ -4,6 +4,10 @@ import { renameWithoutOverwrite } from "./safety";
 
 type Rename = (source: string, destination: string) => Promise<void>;
 
+export class RestoreRollbackError extends Error {
+  constructor(message: string, public readonly rollbackIncomplete: boolean) { super(message); }
+}
+
 /**
  * Keep the previous server files until every staged entry has been installed.
  * Both temporary directories must be siblings of the server on the same filesystem.
@@ -59,8 +63,8 @@ export async function replaceServerFiles(
     }
     const message = error instanceof Error ? error.message : String(error);
     if (failures.length) {
-      throw new Error(`Restore failed: ${message}. Rollback incomplete; original files retained at ${recoveryPath}`);
+      throw new RestoreRollbackError(`Restore failed: ${message}. Rollback incomplete; original files retained at ${recoveryPath}`, true);
     }
-    throw new Error(`Restore failed; original server restored: ${message}`);
+    throw new RestoreRollbackError(`Restore failed; original server restored: ${message}`, false);
   }
 }

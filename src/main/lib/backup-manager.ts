@@ -15,7 +15,8 @@ import { WebContents } from 'electron';
 import { isRunning } from './server-runner';
 import { resolveSafeServerPath, sanitizeDownloadFileName, renameWithoutOverwrite, assertRegularServerFile } from './safety';
 import { acquireServerLifecycleLock } from './server-lifecycle-lock';
-import { replaceServerFiles } from './backup-restore';
+import { replaceServerFiles, RestoreRollbackError } from './backup-restore';
+import { assertNoPendingRestore, markRestorePending, clearPendingRestore } from './restore-guard';
 
 const BACKUP_DIR_NAME = 'backups';
 
@@ -106,6 +107,7 @@ async function createBackupInternal(
     }
 
     const serverPath = path.resolve(server.serverPath);
+    await assertNoPendingRestore(serverPath);
     const backupsDir = resolveSafeServerPath(serverPath, BACKUP_DIR_NAME);
     await fs.promises.mkdir(backupsDir, { recursive: true });
     const backupsStat = await fs.promises.lstat(backupsDir);
@@ -306,6 +308,7 @@ export async function deleteBackup(serverId: string, filename: string): Promise<
   try {
     const server = await getServer(serverId);
     if (!server) return { success: false, error: 'Server not found' };
+    await assertNoPendingRestore(server.serverPath);
     const name = sanitizeDownloadFileName(filename);
     if (!name.toLowerCase().endsWith('.zip')) throw new Error('Invalid backup filename');
     const target = resolveSafeServerPath(server.serverPath, path.join(BACKUP_DIR_NAME, name));
@@ -327,13 +330,14 @@ export async function restoreBackup(serverId: string, filename: string): Promise
   activeRestores.add(serverId);
   let stagingPath: string | undefined;
   let recoveryPath: string | undefined;
-  let replacementStarted = false;
-  let replacementCompleted = false;
+  let preserveRecovery = false;
+  let marker: string | undefined;
   try {
     const server = await getServer(serverId);
     if (!server) return { success: false, error: 'Server not found' };
     if (isRunning(serverId)) return { success: false, error: 'Stop the server before restoring a backup' };
 
+    await assertNoPendingRestore(server.serverPath);
     const safeFilename = sanitizeDownloadFileName(filename);
     if (!safeFilename.toLowerCase().endsWith('.zip')) throw new Error('Invalid backup filename');
     const serverPath = path.resolve(server.serverPath);
@@ -354,18 +358,28 @@ export async function restoreBackup(serverId: string, filename: string): Promise
       throw new Error(`Could not create pre-restore safety backup: ${safetyBackup.error ?? 'Unknown error'}`);
     }
     recoveryPath = await fs.promises.mkdtemp(path.join(path.dirname(serverPath), '.catalyst-recovery-'));
-    replacementStarted = true;
-    await replaceServerFiles(serverPath, stagingPath, recoveryPath, BACKUP_DIR_NAME);
-    replacementCompleted = true;
+    // Record recovery locations before the first live-file rename. A leftover marker blocks startup.
+    preserveRecovery = true;
+    marker = await markRestorePending(serverPath, stagingPath, recoveryPath);
+    try {
+      await replaceServerFiles(serverPath, stagingPath, recoveryPath, BACKUP_DIR_NAME);
+    } catch (error) {
+      if (error instanceof RestoreRollbackError && !error.rollbackIncomplete) {
+        await clearPendingRestore(marker);
+        preserveRecovery = false;
+      }
+      throw error;
+    }
+    await clearPendingRestore(marker);
+    preserveRecovery = false;
     return { success: true };
   } catch (e) {
     return { success: false, error: e instanceof Error ? e.message : 'Unknown error' };
   } finally {
-    // If replacement failed, preserve recovery data even if rollback was incomplete.
-    if (recoveryPath && (!replacementStarted || replacementCompleted)) {
-      await fs.promises.rm(recoveryPath, { recursive: true, force: true }).catch(console.warn);
+    if (!preserveRecovery) {
+      if (recoveryPath) await fs.promises.rm(recoveryPath, { recursive: true, force: true }).catch(console.warn);
+      if (stagingPath) await fs.promises.rm(stagingPath, { recursive: true, force: true }).catch(console.warn);
     }
-    if (stagingPath) await fs.promises.rm(stagingPath, { recursive: true, force: true }).catch(console.warn);
     activeRestores.delete(serverId);
     release();
   }

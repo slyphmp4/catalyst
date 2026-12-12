@@ -1,4 +1,5 @@
 import { acquireServerLifecycleLock } from "./server-lifecycle-lock";
+import { assertNoPendingRestore } from "./restore-guard";
 import { app, BrowserWindow, dialog } from "electron";
 import os from "os";
 import path from "path";
@@ -906,6 +907,7 @@ export async function deleteServer(
       return { success: false, error: "Stop the server before deleting it" };
     }
 
+    await assertNoPendingRestore(server.serverPath);
     await fs.rm(server.serverPath, { recursive: true, force: true });
 
     const updated = servers.filter((s) => s.id !== serverId);
