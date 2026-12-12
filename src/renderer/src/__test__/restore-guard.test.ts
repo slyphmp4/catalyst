@@ -44,4 +44,20 @@ describe("interrupted restore guard", () => {
     await fs.rm(path.join(server, "backups"), { recursive: true, force: true });
     await expect(assertNoPendingRestore(server)).resolves.toBeUndefined();
   });
+
+  test("keeps the recovery marker outside the mutable server tree", async () => {
+    const marker = await markRestorePending(server, staging, recovery);
+    expect(path.dirname(marker)).toBe(path.dirname(server));
+    await fs.rm(path.join(server, "backups"), { recursive: true, force: true });
+    await expect(assertNoPendingRestore(server)).rejects.toThrow("Unfinished server restore");
+    await clearPendingRestore(marker);
+  });
+
+  test("does not block a different server in the same parent directory", async () => {
+    const other = path.join(temp, "other-server");
+    await fs.mkdir(other);
+    await markRestorePending(server, staging, recovery);
+    await expect(assertNoPendingRestore(other)).resolves.toBeUndefined();
+  });
+
 });

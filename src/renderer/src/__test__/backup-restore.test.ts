@@ -4,7 +4,7 @@ import fs from "fs/promises";
 import os from "os";
 import path from "path";
 import { replaceServerFiles } from "../../../main/lib/backup-restore";
-import { acquireServerLifecycleLock } from "../../../main/lib/server-lifecycle-lock";
+import { acquireServerLifecycleLock, withServerLifecycleLock } from "../../../main/lib/server-lifecycle-lock";
 
 describe("backup restoration", () => {
   let temp: string;
@@ -67,4 +67,25 @@ describe("backup restoration", () => {
     expect(next).not.toBeNull();
     next?.();
   });
+
+  test("rejects conflicting file operations while a restore is locked", async () => {
+    const release = acquireServerLifecycleLock("restore-test");
+    let executed = false;
+    try {
+      const result = await withServerLifecycleLock("restore-test", async () => {
+        executed = true;
+        return { success: true };
+      });
+      expect(result.success).toBe(false);
+      expect(executed).toBe(false);
+      expect(await withServerLifecycleLock("another-server", async () => ({ success: true }))).toEqual({ success: true });
+    } finally { release?.(); }
+  });
+
+  test("releases file operation locks even when an operation throws", async () => {
+    const result = await withServerLifecycleLock("mutation-test", async () => { throw new Error("disk failure"); });
+    expect(result).toEqual({ success: false, error: "disk failure" });
+    expect(await withServerLifecycleLock("mutation-test", async () => ({ success: true }))).toEqual({ success: true });
+  });
+
 });

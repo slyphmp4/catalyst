@@ -1,4 +1,4 @@
-import { acquireServerLifecycleLock } from "./server-lifecycle-lock";
+import { acquireServerLifecycleLock, withServerLifecycleLock } from "./server-lifecycle-lock";
 import { assertNoPendingRestore } from "./restore-guard";
 import { app, BrowserWindow, dialog } from "electron";
 import os from "os";
@@ -1239,56 +1239,62 @@ export async function writeServerFile(
   relativePath: string,
   content: string
 ): Promise<{ success: boolean; error?: string }> {
-  const servers = await loadServerList();
-  const server = servers.find((s) => s.id === serverId);
-  if (!server) return { success: false, error: "Server not found" };
+  return withServerLifecycleLock(serverId, async () => {
+    const servers = await loadServerList();
+    const server = servers.find((s) => s.id === serverId);
+    if (!server) return { success: false, error: "Server not found" };
+    await assertNoPendingRestore(server.serverPath);
 
-  let targetPath: string;
-  try {
-    targetPath = resolveSafeServerPath(server.serverPath, relativePath);
-  } catch {
-      return { success: false, error: "Access denied" };
-  }
-
-  try {
-    if (Buffer.byteLength(content, "utf-8") > MAX_FILE_READ_SIZE) {
-      return { success: false, error: "File too large to edit (> 2 MB)" };
-    }
+    let targetPath: string;
     try {
-      await assertRegularServerFile(targetPath);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      targetPath = resolveSafeServerPath(server.serverPath, relativePath);
+    } catch {
+        return { success: false, error: "Access denied" };
     }
-    await fs.writeFile(targetPath, content, "utf-8");
-    return { success: true };
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : "Unknown error";
-    return { success: false, error: msg };
-  }
+
+    try {
+      if (Buffer.byteLength(content, "utf-8") > MAX_FILE_READ_SIZE) {
+        return { success: false, error: "File too large to edit (> 2 MB)" };
+      }
+      try {
+        await assertRegularServerFile(targetPath);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      }
+      await fs.writeFile(targetPath, content, "utf-8");
+      return { success: true };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Unknown error";
+      return { success: false, error: msg };
+    }
+  });
 }
 
 export async function deleteServerFile(
     serverId: string,
     relativePath: string
 ): Promise<{ success: boolean; error?: string }> {
-    const servers = await loadServerList();
-    const server = servers.find((s) => s.id === serverId);
-    if (!server) return { success: false, error: "Server not found" };
+  return withServerLifecycleLock(serverId, async () => {
+      const servers = await loadServerList();
+      const server = servers.find((s) => s.id === serverId);
+      if (!server) return { success: false, error: "Server not found" };
+      await assertNoPendingRestore(server.serverPath);
 
-    let targetPath: string;
-    try {
-      targetPath = resolveSafeServerPath(server.serverPath, relativePath);
-    } catch {
-      return { success: false, error: "Access denied" };
-    }
+      let targetPath: string;
+      try {
+        targetPath = resolveSafeServerPath(server.serverPath, relativePath);
+      } catch {
+        return { success: false, error: "Access denied" };
+      }
 
-    try {
-        await fs.rm(targetPath, { recursive: true, force: true });
-        return { success: true };
-    } catch (err) {
-        const msg = err instanceof Error ? err.message : "Unknown error";
-        return { success: false, error: msg };
-    }
+      try {
+          await fs.rm(targetPath, { recursive: true, force: true });
+          return { success: true };
+      } catch (err) {
+          const msg = err instanceof Error ? err.message : "Unknown error";
+          return { success: false, error: msg };
+      }
+  });
 }
 
 export async function renameServerFile(
@@ -1296,41 +1302,44 @@ export async function renameServerFile(
     relativePath: string,
     newName: string
 ): Promise<{ success: boolean; error?: string }> {
-    const servers = await loadServerList();
-    const server = servers.find((s) => s.id === serverId);
-    if (!server) return { success: false, error: "Server not found" };
+  return withServerLifecycleLock(serverId, async () => {
+      const servers = await loadServerList();
+      const server = servers.find((s) => s.id === serverId);
+      if (!server) return { success: false, error: "Server not found" };
+      await assertNoPendingRestore(server.serverPath);
 
-    let safeNewName: string;
-    try {
-        safeNewName = sanitizeDownloadFileName(newName);
-    } catch {
-        return { success: false, error: "Invalid file name" };
-    }
+      let safeNewName: string;
+      try {
+          safeNewName = sanitizeDownloadFileName(newName);
+      } catch {
+          return { success: false, error: "Invalid file name" };
+      }
 
-    const serverRoot = path.resolve(server.serverPath);
-    let oldPath: string;
-    try {
-        oldPath = resolveSafeServerPath(serverRoot, relativePath);
-    } catch {
-        return { success: false, error: "Access denied" };
-    }
-    
-    // Calculate new path based on the directory of the old path
-    const dir = path.dirname(oldPath);
-    let newPath: string;
-    try {
-        newPath = resolveSafeServerPath(serverRoot, path.relative(serverRoot, path.join(dir, safeNewName)));
-    } catch {
-        return { success: false, error: "Access denied" };
-    }
+      const serverRoot = path.resolve(server.serverPath);
+      let oldPath: string;
+      try {
+          oldPath = resolveSafeServerPath(serverRoot, relativePath);
+      } catch {
+          return { success: false, error: "Access denied" };
+      }
+      
+      // Calculate new path based on the directory of the old path
+      const dir = path.dirname(oldPath);
+      let newPath: string;
+      try {
+          newPath = resolveSafeServerPath(serverRoot, path.relative(serverRoot, path.join(dir, safeNewName)));
+      } catch {
+          return { success: false, error: "Access denied" };
+      }
 
-    try {
-        await renameWithoutOverwrite(oldPath, newPath);
-        return { success: true };
-    } catch (err) {
-        const msg = err instanceof Error ? err.message : "Unknown error";
-        return { success: false, error: msg };
-    }
+      try {
+          await renameWithoutOverwrite(oldPath, newPath);
+          return { success: true };
+      } catch (err) {
+          const msg = err instanceof Error ? err.message : "Unknown error";
+          return { success: false, error: msg };
+      }
+  });
 }
 
 export async function copyServerFile(
@@ -1338,41 +1347,44 @@ export async function copyServerFile(
     relativePath: string,
     newName: string
 ): Promise<{ success: boolean; error?: string }> {
-    const servers = await loadServerList();
-    const server = servers.find((s) => s.id === serverId);
-    if (!server) return { success: false, error: "Server not found" };
+  return withServerLifecycleLock(serverId, async () => {
+      const servers = await loadServerList();
+      const server = servers.find((s) => s.id === serverId);
+      if (!server) return { success: false, error: "Server not found" };
+      await assertNoPendingRestore(server.serverPath);
 
-    let safeNewName: string;
-    try {
-        safeNewName = sanitizeDownloadFileName(newName);
-    } catch {
-        return { success: false, error: "Invalid file name" };
-    }
+      let safeNewName: string;
+      try {
+          safeNewName = sanitizeDownloadFileName(newName);
+      } catch {
+          return { success: false, error: "Invalid file name" };
+      }
 
-    const serverRoot = path.resolve(server.serverPath);
-    let sourcePath: string;
-    try {
-        sourcePath = resolveSafeServerPath(serverRoot, relativePath);
-    } catch {
-        return { success: false, error: "Access denied" };
-    }
-    
-    // Calculate new path based on the directory of the old path
-    const dir = path.dirname(sourcePath);
-    let destPath: string;
-    try {
-        destPath = resolveSafeServerPath(serverRoot, path.relative(serverRoot, path.join(dir, safeNewName)));
-    } catch {
-        return { success: false, error: "Access denied" };
-    }
+      const serverRoot = path.resolve(server.serverPath);
+      let sourcePath: string;
+      try {
+          sourcePath = resolveSafeServerPath(serverRoot, relativePath);
+      } catch {
+          return { success: false, error: "Access denied" };
+      }
+      
+      // Calculate new path based on the directory of the old path
+      const dir = path.dirname(sourcePath);
+      let destPath: string;
+      try {
+          destPath = resolveSafeServerPath(serverRoot, path.relative(serverRoot, path.join(dir, safeNewName)));
+      } catch {
+          return { success: false, error: "Access denied" };
+      }
 
-    try {
-        await copyWithoutOverwrite(sourcePath, destPath);
-        return { success: true };
-    } catch (err) {
-        const msg = err instanceof Error ? err.message : "Unknown error";
-        return { success: false, error: msg };
-    }
+      try {
+          await copyWithoutOverwrite(sourcePath, destPath);
+          return { success: true };
+      } catch (err) {
+          const msg = err instanceof Error ? err.message : "Unknown error";
+          return { success: false, error: msg };
+      }
+  });
 }
 
 // ---- Server Export/Import ----

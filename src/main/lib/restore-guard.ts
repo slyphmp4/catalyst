@@ -1,11 +1,14 @@
 import fs from "fs/promises";
 import path from "path";
+import { createHash } from "crypto";
 import { resolveSafeServerPath } from "./safety";
 
-const MARKER = ".catalyst-restore-pending.json";
-
 function markerPath(serverPath: string): string {
-  return resolveSafeServerPath(serverPath, path.join("backups", MARKER));
+  const root = resolveSafeServerPath(serverPath, ".", { allowRoot: true });
+  // Keep the journal outside the editable/restored server tree. The hash avoids
+  // collisions between servers sharing a parent and excessively long filenames.
+  const key = createHash("sha256").update(path.basename(root).toLowerCase()).digest("hex");
+  return path.join(path.dirname(root), ".catalyst-restore-pending-" + key + ".json");
 }
 
 /** Fail closed after an interrupted or incomplete restore. Never automatically discard recovery data. */
