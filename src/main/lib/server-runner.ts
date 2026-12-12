@@ -524,7 +524,7 @@ export async function stopServer(
         if (runningServers.get(serverId) !== child) { onClose(); return; }
         // Never allow deletion/restart while the JVM might still be alive.
         void publishStatus(serverId, wasReady ? "Online" : "Starting", mainWindow);
-        finish({ success: false, error: "Java process did not exit. Retry Stop or terminate its PID in Task Manager; do not delete the server files." });
+        finish({ success: false, error: "Java process " + (child.pid ?? "(unknown PID)") + " did not exit. Retry Stop or terminate that PID in Task Manager; do not delete the server files." });
       }, FORCE_STOP_CONFIRM_MS);
     }, GRACEFUL_STOP_TIMEOUT_MS);
   });
@@ -536,10 +536,10 @@ export async function stopServer(
 export function sendCommand(serverId: string, command: string): void {
   const child = runningServers.get(serverId);
   if (child && child.stdin && !child.stdin.destroyed) {
-    if (/^\s*(tps|memory|list)\s*$/i.test(command)) {
+    if (/^\s*(tps|spark tps|tick query|memory|list)\s*$/i.test(command)) {
       userStatsBypassUntil.set(serverId, Date.now() + 6000);
     }
-    child.stdin.write(command + "\n");
+    writeServerCommand(child, command);
   }
 }
 

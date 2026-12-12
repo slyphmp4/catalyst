@@ -8,6 +8,9 @@ export interface ServerEvent {
   at: number
 }
 
+let statusRevision = 0
+const statusRevisions = new Map<string, number>()
+
 interface ServerStore {
   servers: ServerRecord[]
   loaded: boolean
@@ -32,17 +35,21 @@ export const useServerStore = create<ServerStore>((set) => ({
 
   refresh: async () => {
     try {
+      const revision = statusRevision
       const servers = (await window.context?.getServers?.()) ?? []
       set((state) => ({ servers: servers.map(server => {
+        const local = state.servers.find(item => item.id === server.id)
+        const current = local && (statusRevisions.get(server.id) ?? 0) > revision ? { ...server, status: local.status, players: local.players } : server
         const stats = state.stats[server.id]
-        return server.status === "Online" && stats ? { ...server, players: `${stats.playerCount}/${stats.maxPlayers}` } : server
+        return current.status === "Online" && stats ? { ...current, players: `${stats.playerCount}/${stats.maxPlayers}` } : current
       }), loaded: true }))
     } catch {
       set({ loaded: true })
     }
   },
 
-  applyStatus: (update) =>
+  applyStatus: (update) => {
+    statusRevisions.set(update.serverId, ++statusRevision)
     set((state) => {
       const target = state.servers.find((server) => server.id === update.serverId)
       const statusChanged = target && target.status !== update.status
@@ -64,7 +71,8 @@ export const useServerStore = create<ServerStore>((set) => ({
             ].slice(0, 20)
           : state.events,
       }
-    }),
+    })
+  },
 
   applyStats: (stats) =>
     set((state) => {

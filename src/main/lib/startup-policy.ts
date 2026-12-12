@@ -1,7 +1,7 @@
 /** A mod's "Done" or profiling output is not Minecraft's startup completion. */
 export function isMinecraftReadyLine(line: string): boolean {
   const clean = line.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "").replace(/§[0-9a-fk-or]/gi, "").trim();
-  return /^\[[^\r\n]+\bINFO\]:\s+Done \(\d+(?:\.\d+)?s\)! For help, type "help"\s*$/.test(clean);
+  return /^\[[^\r\n]+\bINFO\](?::\s+|\s+\(Minecraft\)\s+)Done \(\d+(?:\.\d+)?s\)! For help, type "help"\s*$/.test(clean);
 }
 
 export const STARTUP_WARNING_MS = 120_000;
