@@ -1,5 +1,6 @@
 import fs from "fs/promises";
 import path from "path";
+import { renameWithoutOverwrite } from "./safety";
 
 export type AddonChange = {
   previous?: string;
@@ -10,7 +11,7 @@ export type AddonChange = {
 async function regularFile(file: string): Promise<boolean> {
   try {
     const stat = await fs.lstat(file);
-    if (!stat.isFile() || stat.isSymbolicLink()) throw new Error("Not a regular file: " + file);
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink > 1) throw new Error("Not a regular file: " + file);
     return true;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
@@ -68,7 +69,7 @@ export async function commitAddonChanges(
     for (const [index, change] of changes.entries()) {
       if (change.previous && await regularFile(change.previous)) {
         const backup = path.join(recoveryDir, "previous-" + index);
-        await fs.rename(change.previous, backup);
+        await renameWithoutOverwrite(change.previous, backup);
         saved.push({ original: change.previous, backup });
       }
     }

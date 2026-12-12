@@ -27,72 +27,54 @@ const STORAGE_KEY = 'catalyst:preferences'
 export function usePreferences() {
   const [preferences, setPreferences] = useState<AppPreferences>(DEFAULT_PREFERENCES)
   const [loaded, setLoaded] = useState(false)
+  const [dirty, setDirty] = useState(false)
 
-  // Load preferences from localStorage
+  // Hydrate once. Storage may be unavailable even when the renderer is otherwise usable.
   useEffect(() => {
-    const stored = localStorage.getItem(STORAGE_KEY)
-    if (stored) {
-      try {
-        setPreferences(JSON.parse(stored))
-      } catch (e) {
-        console.error('Failed to parse preferences:', e)
-      }
+    try {
+      const stored = localStorage.getItem(STORAGE_KEY)
+      if (stored) setPreferences(JSON.parse(stored))
+    } catch (error) {
+      console.error('Failed to load preferences:', error)
+    } finally {
+      setLoaded(true)
     }
-    setLoaded(true)
   }, [])
 
-  // Save preferences to localStorage
+  // Persist committed state, never perform I/O inside a React state updater.
+  // Avoid overwriting existing storage until the user actually changes a preference.
+  useEffect(() => {
+    if (!loaded || !dirty) return
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(preferences))
+    } catch (error) {
+      console.error('Failed to save preferences:', error)
+    }
+  }, [loaded, dirty, preferences])
+
   const savePreferences = useCallback((newPrefs: AppPreferences) => {
     setPreferences(newPrefs)
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(newPrefs))
+    setDirty(true)
   }, [])
 
-  // Update console theme
   const updateConsoleTheme = useCallback((theme: ConsoleTheme) => {
-    setPreferences((prev) => {
-      const updated = {
-        ...prev,
-        console: { ...prev.console, theme }
-      }
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(updated))
-      return updated
-    })
+    setPreferences(prev => ({ ...prev, console: { ...prev.console, theme } }))
+    setDirty(true)
   }, [])
 
-  // Update console font size
   const updateConsoleFontSize = useCallback((fontSize: ConsoleFontSize) => {
-    setPreferences((prev) => {
-      const updated = {
-        ...prev,
-        console: { ...prev.console, fontSize }
-      }
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(updated))
-      return updated
-    })
+    setPreferences(prev => ({ ...prev, console: { ...prev.console, fontSize } }))
+    setDirty(true)
   }, [])
 
-  // Update dashboard password
   const updateDashboardPassword = useCallback((password?: string) => {
-    setPreferences((prev) => {
-      const updated = {
-        ...prev,
-        dashboardPassword: password
-      }
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(updated))
-      return updated
-    })
+    setPreferences(prev => ({ ...prev, dashboardPassword: password }))
+    setDirty(true)
   }, [])
 
-  // Toggle mobile link
   const toggleMobileLink = useCallback((enabled: boolean) => {
-    setPreferences((prev) => {
-      const updated = {
-        ...prev,
-        enableMobileLink: enabled
-      }
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(updated))
-      return updated
-    })
+    setPreferences(prev => ({ ...prev, enableMobileLink: enabled }))
+    setDirty(true)
   }, [])
 
   return {

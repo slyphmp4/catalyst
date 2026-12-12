@@ -1,4 +1,5 @@
 import { acquireServerLifecycleLock } from "./server-lifecycle-lock";
+import { assertNoPendingRestore } from "./restore-guard";
 import { BrowserWindow } from "electron";
 import { spawn, ChildProcess, execFile } from "child_process";
 import { ConsoleLine, ServerStats, ServerStatusUpdate } from "@shared/types";
@@ -430,6 +431,7 @@ export async function startServer(
   try {
     const server = await getServer(serverId);
     if (!server) return { success: false, error: "Server not found" };
+    await assertNoPendingRestore(server.serverPath);
     const args = buildJavaArgs(server.ramMB, server.jarFile || "server.jar");
     
     let javaExecutable = server.javaPath;

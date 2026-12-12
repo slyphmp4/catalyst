@@ -177,8 +177,9 @@ function ServerRow({ server, stats }: { server: ServerRecord; stats?: ServerStat
                         </div>
                         <div className="mt-1.5 h-1 w-full max-w-[110px] overflow-hidden rounded-full bg-muted">
                             <motion.div
-                                className="h-full rounded-full bg-primary"
-                                animate={{ width: `${memPercent}%` }}
+                                className="h-full w-full origin-left rounded-full bg-primary"
+                                initial={false}
+                                animate={{ scaleX: Math.max(0, Math.min(memPercent, 100)) / 100 }}
                                 transition={{ type: "spring", stiffness: 80, damping: 22 }}
                             />
                         </div>

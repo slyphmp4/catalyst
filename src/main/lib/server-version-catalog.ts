@@ -67,13 +67,16 @@ export function createServerVersionCatalog(fetcher: typeof fetch = fetch, now = 
   const cache = new Map<Platform, { versions: string[]; timestamp: number }>();
   const pending = new Map<Platform, Promise<ServerVersionCatalog>>();
   return async (platform: string): Promise<ServerVersionCatalog> => {
-    if (!isPlatform(platform)) throw new Error("Unsupported server platform");
+    if (typeof platform !== "string" || !isPlatform(platform)) throw new Error("Unsupported server platform");
     const previous = cache.get(platform);
     if (previous && now() - previous.timestamp < TTL_MS) {
       return { versions: [...previous.versions], stale: false };
     }
     const existing = pending.get(platform);
-    if (existing) return existing;
+    if (existing) {
+      const result = await existing;
+      return { versions: [...result.versions], stale: result.stale };
+    }
     const task = (async () => {
       try {
         const response = await fetcher(sources[platform], {

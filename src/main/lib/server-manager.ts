@@ -1,3 +1,5 @@
+import { acquireServerLifecycleLock, withServerLifecycleLock } from "./server-lifecycle-lock";
+import { assertNoPendingRestore } from "./restore-guard";
 import { app, BrowserWindow, dialog } from "electron";
 import os from "os";
 import path from "path";
@@ -20,6 +22,9 @@ import { getRequiredJavaVersion, ensureJavaInstalled } from "./java-manager";
 import {
   isPathWithin,
   resolveSafeServerPath,
+  renameWithoutOverwrite,
+  assertRegularServerFile,
+  copyWithoutOverwrite,
   sanitizeDownloadFileName,
 } from "./safety";
 
@@ -297,23 +302,23 @@ async function getVanillaDownloadUrl(version: string): Promise<FrameworkDownload
 
 async function getFabricDownloadUrl(version: string): Promise<FrameworkDownloadResult> {
   // Resolve a stable loader for the selected Minecraft release, not the global list.
-  const loaderRes = await fetch(`${FABRIC_META_URL}/versions/loader/${encodeURIComponent(version)}`, { signal: AbortSignal.timeout(10000) });
+  const loaderRes = await fetch(`${FABRIC_META_URL}/versions/loader/${encodeURIComponent(version)}`, { signal: AbortSignal.timeout(10000), redirect: "error" });
   if (!loaderRes.ok) {
     throw new Error(`Failed to fetch Fabric loader versions: ${loaderRes.status}`);
   }
   const loaders = (await loaderRes.json()) as Array<{ loader: { version: string; stable: boolean } }>;
-  const stableLoader = loaders.find((entry) => entry.loader?.stable === true)?.loader;
+  const stableLoader = loaders.find((entry) => entry.loader?.stable === true && /^\d+(?:\.\d+){1,3}$/.test(entry.loader.version))?.loader;
   if (!stableLoader) {
     throw new Error("No stable Fabric loader found");
   }
 
   // Get the latest installer version
-  const installerRes = await fetch(`${FABRIC_META_URL}/versions/installer`, { signal: AbortSignal.timeout(10000) });
+  const installerRes = await fetch(`${FABRIC_META_URL}/versions/installer`, { signal: AbortSignal.timeout(10000), redirect: "error" });
   if (!installerRes.ok) {
     throw new Error(`Failed to fetch Fabric installer versions: ${installerRes.status}`);
   }
   const installers = (await installerRes.json()) as Array<{ version: string; stable: boolean }>;
-  const stableInstaller = installers.find((i) => i.stable);
+  const stableInstaller = installers.find((i) => i.stable === true && /^\d+(?:\.\d+){1,3}$/.test(i.version));
   if (!stableInstaller) {
     throw new Error("No stable Fabric installer found");
   }
@@ -331,6 +336,9 @@ async function resolveFrameworkDownload(
   framework: string,
   version: string
 ): Promise<FrameworkDownloadResult> {
+  if (typeof version !== "string" || !/^\d{1,4}\.\d{1,4}(?:\.\d{1,4})?$/.test(version)) {
+    throw new Error("Invalid Minecraft release version");
+  }
   switch (framework) {
     case "Paper":
       return getPaperDownloadUrl(version);
@@ -889,6 +897,8 @@ export async function getServers(): Promise<ServerRecord[]> {
 export async function deleteServer(
   serverId: string
 ): Promise<{ success: boolean; error?: string }> {
+  const release = acquireServerLifecycleLock(serverId);
+  if (!release) return { success: false, error: "Another server operation is in progress" };
   try {
     const servers = await loadServerList();
     const server = servers.find((s) => s.id === serverId);
@@ -900,11 +910,8 @@ export async function deleteServer(
       return { success: false, error: "Stop the server before deleting it" };
     }
 
-    try {
-      await fs.rm(server.serverPath, { recursive: true, force: true });
-    } catch {
-      // Log but don't fail if folder removal fails
-    }
+    await assertNoPendingRestore(server.serverPath);
+    await fs.rm(server.serverPath, { recursive: true, force: true });
 
     const updated = servers.filter((s) => s.id !== serverId);
     await saveServerList(updated);
@@ -913,7 +920,7 @@ export async function deleteServer(
   } catch (err) {
     const errorMessage = err instanceof Error ? err.message : "Unknown error";
     return { success: false, error: errorMessage };
-  }
+  } finally { release(); }
 }
 
 export async function getServer(id: string): Promise<ServerRecord | null> {
@@ -1175,7 +1182,10 @@ export async function listServerFiles(
       const fullPath = path.join(targetPath, entry.name);
       try {
         const stat = await fs.lstat(fullPath);
-        if (stat.isSymbolicLink()) continue;
+        if (stat.isSymbolicLink() || (!stat.isDirectory() && !stat.isFile()) ||
+            (stat.isFile() && stat.nlink > 1)) continue;
+        // A filename that cannot be opened safely must not appear as an actionable entry.
+        sanitizeDownloadFileName(entry.name);
         result.push({
           name: entry.name,
           isDirectory: entry.isDirectory(),
@@ -1215,10 +1225,7 @@ export async function readServerFile(
   }
 
   try {
-    const stat = await fs.stat(targetPath);
-    if (stat.isDirectory()) {
-      return { success: false, error: "Cannot read a directory" };
-    }
+    const stat = await assertRegularServerFile(targetPath);
     if (stat.size > MAX_FILE_READ_SIZE) {
       return { success: false, error: "File too large to edit (> 2 MB)" };
     }
@@ -1235,51 +1242,62 @@ export async function writeServerFile(
   relativePath: string,
   content: string
 ): Promise<{ success: boolean; error?: string }> {
-  const servers = await loadServerList();
-  const server = servers.find((s) => s.id === serverId);
-  if (!server) return { success: false, error: "Server not found" };
+  return withServerLifecycleLock(serverId, async () => {
+    const servers = await loadServerList();
+    const server = servers.find((s) => s.id === serverId);
+    if (!server) return { success: false, error: "Server not found" };
+    await assertNoPendingRestore(server.serverPath);
 
-  let targetPath: string;
-  try {
-    targetPath = resolveSafeServerPath(server.serverPath, relativePath);
-  } catch {
-      return { success: false, error: "Access denied" };
-  }
-
-  try {
-    if (Buffer.byteLength(content, "utf-8") > MAX_FILE_READ_SIZE) {
-      return { success: false, error: "File too large to edit (> 2 MB)" };
+    let targetPath: string;
+    try {
+      targetPath = resolveSafeServerPath(server.serverPath, relativePath);
+    } catch {
+        return { success: false, error: "Access denied" };
     }
-    await fs.writeFile(targetPath, content, "utf-8");
-    return { success: true };
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : "Unknown error";
-    return { success: false, error: msg };
-  }
+
+    try {
+      if (Buffer.byteLength(content, "utf-8") > MAX_FILE_READ_SIZE) {
+        return { success: false, error: "File too large to edit (> 2 MB)" };
+      }
+      try {
+        await assertRegularServerFile(targetPath);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      }
+      await fs.writeFile(targetPath, content, "utf-8");
+      return { success: true };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Unknown error";
+      return { success: false, error: msg };
+    }
+  });
 }
 
 export async function deleteServerFile(
     serverId: string,
     relativePath: string
 ): Promise<{ success: boolean; error?: string }> {
-    const servers = await loadServerList();
-    const server = servers.find((s) => s.id === serverId);
-    if (!server) return { success: false, error: "Server not found" };
+  return withServerLifecycleLock(serverId, async () => {
+      const servers = await loadServerList();
+      const server = servers.find((s) => s.id === serverId);
+      if (!server) return { success: false, error: "Server not found" };
+      await assertNoPendingRestore(server.serverPath);
 
-    let targetPath: string;
-    try {
-      targetPath = resolveSafeServerPath(server.serverPath, relativePath);
-    } catch {
-      return { success: false, error: "Access denied" };
-    }
+      let targetPath: string;
+      try {
+        targetPath = resolveSafeServerPath(server.serverPath, relativePath);
+      } catch {
+        return { success: false, error: "Access denied" };
+      }
 
-    try {
-        await fs.rm(targetPath, { recursive: true, force: true });
-        return { success: true };
-    } catch (err) {
-        const msg = err instanceof Error ? err.message : "Unknown error";
-        return { success: false, error: msg };
-    }
+      try {
+          await fs.rm(targetPath, { recursive: true, force: true });
+          return { success: true };
+      } catch (err) {
+          const msg = err instanceof Error ? err.message : "Unknown error";
+          return { success: false, error: msg };
+      }
+  });
 }
 
 export async function renameServerFile(
@@ -1287,41 +1305,44 @@ export async function renameServerFile(
     relativePath: string,
     newName: string
 ): Promise<{ success: boolean; error?: string }> {
-    const servers = await loadServerList();
-    const server = servers.find((s) => s.id === serverId);
-    if (!server) return { success: false, error: "Server not found" };
+  return withServerLifecycleLock(serverId, async () => {
+      const servers = await loadServerList();
+      const server = servers.find((s) => s.id === serverId);
+      if (!server) return { success: false, error: "Server not found" };
+      await assertNoPendingRestore(server.serverPath);
 
-    let safeNewName: string;
-    try {
-        safeNewName = sanitizeDownloadFileName(newName);
-    } catch {
-        return { success: false, error: "Invalid file name" };
-    }
+      let safeNewName: string;
+      try {
+          safeNewName = sanitizeDownloadFileName(newName);
+      } catch {
+          return { success: false, error: "Invalid file name" };
+      }
 
-    const serverRoot = path.resolve(server.serverPath);
-    let oldPath: string;
-    try {
-        oldPath = resolveSafeServerPath(serverRoot, relativePath);
-    } catch {
-        return { success: false, error: "Access denied" };
-    }
-    
-    // Calculate new path based on the directory of the old path
-    const dir = path.dirname(oldPath);
-    let newPath: string;
-    try {
-        newPath = resolveSafeServerPath(serverRoot, path.relative(serverRoot, path.join(dir, safeNewName)));
-    } catch {
-        return { success: false, error: "Access denied" };
-    }
+      const serverRoot = path.resolve(server.serverPath);
+      let oldPath: string;
+      try {
+          oldPath = resolveSafeServerPath(serverRoot, relativePath);
+      } catch {
+          return { success: false, error: "Access denied" };
+      }
+      
+      // Calculate new path based on the directory of the old path
+      const dir = path.dirname(oldPath);
+      let newPath: string;
+      try {
+          newPath = resolveSafeServerPath(serverRoot, path.relative(serverRoot, path.join(dir, safeNewName)));
+      } catch {
+          return { success: false, error: "Access denied" };
+      }
 
-    try {
-        await fs.rename(oldPath, newPath);
-        return { success: true };
-    } catch (err) {
-        const msg = err instanceof Error ? err.message : "Unknown error";
-        return { success: false, error: msg };
-    }
+      try {
+          await renameWithoutOverwrite(oldPath, newPath);
+          return { success: true };
+      } catch (err) {
+          const msg = err instanceof Error ? err.message : "Unknown error";
+          return { success: false, error: msg };
+      }
+  });
 }
 
 export async function copyServerFile(
@@ -1329,64 +1350,44 @@ export async function copyServerFile(
     relativePath: string,
     newName: string
 ): Promise<{ success: boolean; error?: string }> {
-    const servers = await loadServerList();
-    const server = servers.find((s) => s.id === serverId);
-    if (!server) return { success: false, error: "Server not found" };
+  return withServerLifecycleLock(serverId, async () => {
+      const servers = await loadServerList();
+      const server = servers.find((s) => s.id === serverId);
+      if (!server) return { success: false, error: "Server not found" };
+      await assertNoPendingRestore(server.serverPath);
 
-    let safeNewName: string;
-    try {
-        safeNewName = sanitizeDownloadFileName(newName);
-    } catch {
-        return { success: false, error: "Invalid file name" };
-    }
+      let safeNewName: string;
+      try {
+          safeNewName = sanitizeDownloadFileName(newName);
+      } catch {
+          return { success: false, error: "Invalid file name" };
+      }
 
-    const serverRoot = path.resolve(server.serverPath);
-    let sourcePath: string;
-    try {
-        sourcePath = resolveSafeServerPath(serverRoot, relativePath);
-    } catch {
-        return { success: false, error: "Access denied" };
-    }
-    
-    // Calculate new path based on the directory of the old path
-    const dir = path.dirname(sourcePath);
-    let destPath: string;
-    try {
-        destPath = resolveSafeServerPath(serverRoot, path.relative(serverRoot, path.join(dir, safeNewName)));
-    } catch {
-        return { success: false, error: "Access denied" };
-    }
+      const serverRoot = path.resolve(server.serverPath);
+      let sourcePath: string;
+      try {
+          sourcePath = resolveSafeServerPath(serverRoot, relativePath);
+      } catch {
+          return { success: false, error: "Access denied" };
+      }
+      
+      // Calculate new path based on the directory of the old path
+      const dir = path.dirname(sourcePath);
+      let destPath: string;
+      try {
+          destPath = resolveSafeServerPath(serverRoot, path.relative(serverRoot, path.join(dir, safeNewName)));
+      } catch {
+          return { success: false, error: "Access denied" };
+      }
 
-    try {
-        // Never merge a copy into an existing directory or overwrite a file.
-        try {
-            await fs.lstat(destPath);
-            return { success: false, error: "Destination already exists" };
-        } catch (error) {
-            if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-        }
-        const stat = await fs.lstat(sourcePath);
-        if (stat.isSymbolicLink()) throw new Error("Cannot copy symbolic links or junctions");
-        if (stat.isDirectory()) {
-             await fs.cp(sourcePath, destPath, {
-                 recursive: true,
-                 force: false,
-                 errorOnExist: true,
-                 filter: async (source) => {
-                     if ((await fs.lstat(source)).isSymbolicLink()) {
-                         throw new Error("Cannot copy symbolic links or junctions");
-                     }
-                     return true;
-                 },
-             });
-        } else {
-             await fs.copyFile(sourcePath, destPath, fs.constants.COPYFILE_EXCL);
-        }
-        return { success: true };
-    } catch (err) {
-        const msg = err instanceof Error ? err.message : "Unknown error";
-        return { success: false, error: msg };
-    }
+      try {
+          await copyWithoutOverwrite(sourcePath, destPath);
+          return { success: true };
+      } catch (err) {
+          const msg = err instanceof Error ? err.message : "Unknown error";
+          return { success: false, error: msg };
+      }
+  });
 }
 
 // ---- Server Export/Import ----
