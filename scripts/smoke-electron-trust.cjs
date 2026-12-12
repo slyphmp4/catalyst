@@ -13,6 +13,18 @@ const profile = fs.mkdtempSync(path.join(os.tmpdir(), "catalyst-electron-smoke-"
 app.setPath("userData", profile);
 delete process.env.ELECTRON_RENDERER_URL;
 
+// Disposable records exercise actual routing, preload and the compiled server page.
+const fixtures = ["one", "two"].map((id, i) => {
+  const serverPath = path.join(profile, "servers", id);
+  fs.mkdirSync(serverPath, { recursive: true });
+  fs.writeFileSync(path.join(serverPath, "server.properties"), "server-port=" + (25581 + i) + "\n");
+  return {
+    id, serverPath, name: "Smoke " + id, framework: i ? "Purpur" : "Paper", version: "1.21.1",
+    ramMB: 1024, status: "Offline", players: "0/20", createdAt: new Date().toISOString(),
+  };
+});
+fs.writeFileSync(path.join(profile, "servers.json"), JSON.stringify(fixtures));
+
 let completed = false;
 function finish(code, error) {
   if (completed) return;
@@ -46,6 +58,27 @@ async function verify(window) {
   assert.equal(contents.getURL().split("#")[0], initial);
   assert.equal(typeof (await contents.executeJavaScript("window.context.getWindowState()")).isMaximized, "boolean");
   console.log("Hash-router IPC verified");
+
+  const times = await contents.executeJavaScript(`(async () => {
+    const samples = [];
+    for (const id of ["one", "two", "one", "two", "one"]) {
+      const start = performance.now();
+      location.hash = "#/servers/" + id;
+      const port = id === "one" ? "25581" : "25582";
+      while (true) {
+        const name = document.querySelector("main h1")?.textContent?.trim();
+        const input = document.querySelector("main [data-console-input]");
+        if (name === "Smoke " + id && input?.disabled && document.querySelector("main").textContent.includes(":" + port)) break;
+        if (performance.now() - start > 10000) throw new Error("Server view failed to show " + id + " with its own console and port");
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+      samples.push(Math.round(performance.now() - start));
+    }
+    return samples;
+  })()`);
+  assert.equal(times.length, 5);
+  console.log("Verified five server views with distinct ports and offline consoles (ms):", times);
+  await contents.executeJavaScript("location.hash = '#/servers'; void 0");
 
   // A non-registered WebContents with the same preload must still be denied.
   const untrusted = new BrowserWindow({
