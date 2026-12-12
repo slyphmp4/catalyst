@@ -89,3 +89,10 @@ The app uses `frame: false` (frameless window) with a custom `TitleBar` componen
 - Keep existing data recoverable until replacement has succeeded. Verify rollback and concurrent access explicitly. Never claim crash safety unless it has been tested.
 - Check integration with other open changes and rerun the full suite on the combined revision before merging. Do not merge a failing or unverified change into main, and do not release an unverified build.
 - Record the actual commands and results in the pull request. Distinguish tests written from tests executed, and identify any blocked or unverified checks. Never claim a test passed without evidence.
+
+
+### CI coverage and known limitations
+
+- Quality gates run on Windows and Linux. Preserve the existing checksum-verified Temurin 17/25 extraction checks when modifying CI.
+- The built backup-worker smoke test exercises the compiled worker entry point, including successful ZIP output and a rejected unsafe source. It is not a full Electron GUI or packaged-app runtime test.
+- Dependency audits report both the complete and production dependency trees. Existing advisories remain visible; the reporting step does not fail solely because advisories exist. Audit execution or malformed reports are failures. Review critical/high findings and resolve them explicitly; a passing quality gate is not proof of vulnerability-free dependencies.
