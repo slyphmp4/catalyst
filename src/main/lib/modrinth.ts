@@ -1,9 +1,7 @@
 import path from "path";
 import fs from "fs/promises";
-import { createWriteStream } from "fs";
 import crypto from "crypto";
-import { Readable, Transform } from "stream";
-import { pipeline } from "stream/promises";
+import { downloadModrinthFile } from "./modrinth-download";
 
 import { resolveSafeServerPath, sanitizeDownloadFileName, assertRegularServerFile } from "./safety";
 import { assertNoPendingRestore } from "./restore-guard";
@@ -554,78 +552,6 @@ async function getVersionById(
   return version;
 }
 
-async function downloadFile(
-  url: string,
-  filePath: string,
-  hashes?: ModrinthVersionFile["hashes"],
-  expectedSize?: number
-): Promise<void> {
-  const maxBytes = 512 * 1024 * 1024;
-  if (!hashes || (!hashes.sha1 && !hashes.sha512) ||
-      (hashes.sha1 !== undefined && !/^[0-9a-f]{40}$/i.test(hashes.sha1)) ||
-      (hashes.sha512 !== undefined && !/^[0-9a-f]{128}$/i.test(hashes.sha512))) {
-    throw new Error("Missing or invalid Modrinth download checksum");
-  }
-  if (expectedSize !== undefined && (!Number.isSafeInteger(expectedSize) || expectedSize <= 0 || expectedSize > maxBytes)) {
-    throw new Error("Invalid Modrinth download size");
-  }
-  const signal = AbortSignal.timeout(5 * 60_000);
-  const validateUrl = (value: string) => {
-    const target = new URL(value);
-    if (target.protocol !== "https:" || target.hostname !== "cdn.modrinth.com" ||
-        target.username || target.password || (target.port && target.port !== "443")) {
-      throw new Error("Unsafe Modrinth download URL");
-    }
-    return target;
-  };
-  let target = validateUrl(url);
-  let res: Response | undefined;
-  for (let redirects = 0; redirects <= 5; redirects++) {
-    res = await fetch(target, { redirect: "manual", signal });
-    if (![301, 302, 303, 307, 308].includes(res.status)) break;
-    const location = res.headers.get("location");
-    await res.body?.cancel();
-    if (!location || redirects === 5) throw new Error("Invalid Modrinth download redirect");
-    target = validateUrl(new URL(location, target).href);
-  }
-  if (!res?.ok || !res.body) {
-    await res?.body?.cancel();
-    throw new Error("Modrinth download failed: " + (res?.status ?? "no response"));
-  }
-  const sha1 = crypto.createHash("sha1");
-  const sha512 = crypto.createHash("sha512");
-  let bytes = 0;
-  const hashStream = new Transform({
-    transform(chunk: Buffer, _encoding, callback) {
-      bytes += chunk.length;
-      if (bytes > maxBytes || (expectedSize !== undefined && bytes > expectedSize)) {
-        callback(new Error("Modrinth download exceeds expected size"));
-        return;
-      }
-      sha1.update(chunk);
-      sha512.update(chunk);
-      callback(null, chunk);
-    },
-  });
-  let handle: Awaited<ReturnType<typeof fs.open>> | undefined;
-  try {
-    handle = await fs.open(filePath, "wx");
-    await pipeline(Readable.fromWeb(res.body as any), hashStream, handle.createWriteStream(), { signal });
-    if (!bytes || (expectedSize !== undefined && bytes !== expectedSize) ||
-        (hashes.sha1 !== undefined && sha1.digest("hex") !== hashes.sha1.toLowerCase()) ||
-        (hashes.sha512 !== undefined && sha512.digest("hex") !== hashes.sha512.toLowerCase())) {
-      throw new Error("Download integrity check failed");
-    }
-    await handle.close();
-    handle = undefined;
-  } catch (error) {
-    if (handle) {
-      await handle.close().catch(() => {});
-      await fs.rm(filePath, { force: true }).catch(() => {});
-    }
-    throw error;
-  }
-}
 
 export async function listModrinthInstalls(
   serverPath: string,
@@ -721,7 +647,7 @@ async function installVersionWithDependencies(
   if (existing && existing.projectType !== request.projectType) throw new Error("Add-on type mismatch");
   const target = getSafeInstallPath(installDir, file.filename);
   const staged = path.join(transactionDir, "download-" + changes.length);
-  await downloadFile(file.url, staged, file.hashes, file.size);
+  await downloadModrinthFile(file.url, staged, file.hashes, file.size);
   changes.push({
     previous: existing ? getSafeInstallPath(installDir, existing.fileName).filePath : undefined,
     target: target.filePath,
