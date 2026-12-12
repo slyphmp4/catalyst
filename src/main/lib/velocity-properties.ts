@@ -21,7 +21,7 @@ function reason(section:string,key:string,linked:boolean):string|undefined{
   if(!section&&key==="config-version")return "Managed by Velocity";
   if(!section&&["player-info-forwarding-mode","forwarding-secret-file"].includes(key))return "Managed forwarding";
   if(!section&&key==="online-mode"&&linked)return "Required by linked servers";
-  if(!groups[section]?.has(key))return "Unsupported setting format";
+  if(!Object.prototype.hasOwnProperty.call(groups,section)||!groups[section].has(key))return "Unsupported setting format";
   return undefined;
 }
 /** Scan the standard Velocity TOML shape without reserializing the file.
@@ -86,7 +86,7 @@ function encode(entry:Entry,value:string):string{
   if(entry.kind==="integer"){
     if(!/^-?\d+$/.test(value)||!Number.isSafeInteger(Number(value)))throw new Error("Expected an integer: "+entry.key);
     const n=Number(value);
-    if(entry.key==="show-max-players"&&(n<0||n>2147483647)||entry.key==="query.port"&&(n<1||n>65535)||
+    if(entry.key==="show-max-players"&&(n<1||n>2147483647)||entry.key==="query.port"&&(n<1||n>65535)||
       entry.key==="advanced.compression-level"&&(n< -1||n>9)||entry.key==="advanced.compression-threshold"&&n< -1||
       /(?:timeout|ratelimit|rate-limit)$/.test(entry.key)&&n<0||
       entry.key==="packet-limiter.interval"&&n<1||entry.key.startsWith("packet-limiter.")&&n< -1||
