@@ -170,25 +170,64 @@ export function verifyFabricGraph(candidates: Candidate[], runtime: { minecraft:
   }
   return warnings;
 }
-export async function assertFabricModCompatibility(root: string, runtime: { minecraft: string; fabricloader: string; java?: string }): Promise<string[]> {
+export type FabricRuntime = { minecraft: string; fabricloader: string; java?: string };
+type ProjectedChange = { previous?: string; target?: string; staged?: string };
+export async function assertFabricModCompatibility(root: string, runtime: FabricRuntime, changes: ProjectedChange[] = []): Promise<string[]> {
   const mods = resolveSafeServerPath(root, "mods");
   const override = resolveSafeServerPath(root, "config/fabric_loader_dependencies.json");
   try { await fs.lstat(override); throw new Error("Fabric dependency overrides require manual review"); }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
   let entries;
   try { entries = await fs.readdir(mods, { withFileTypes: true }); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return []; throw error; }
-  if (entries.length > 512) throw new Error("Too many files in Fabric mods directory");
+  catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") entries = []; else throw error; }
+  if (entries.length + changes.length > 512) throw new Error("Too many files in Fabric mods directory");
   const candidates: Candidate[] = [];
   const budget: Budget = { bytes: 0, jars: 0, entries: 0 };
+  const normalize = (file: string) => {
+    const absolute = path.resolve(file);
+    return process.platform === "win32" || process.platform === "darwin" ? absolute.toLowerCase() : absolute;
+  };
+  const removed = new Set<string>();
+  const targets = new Set<string>();
+  for (const change of changes) {
+    for (const file of [change.previous, change.target]) {
+      if (file && (normalize(path.dirname(file)) !== normalize(mods) || !file.endsWith(".jar"))) throw new Error("Invalid projected Fabric mod path");
+    }
+    if (change.previous) {
+      const file = resolveSafeServerPath(root, path.join("mods", path.basename(change.previous)));
+      await assertRegularServerFile(file);
+      if (removed.has(normalize(file))) throw new Error("Duplicate projected removal");
+      removed.add(normalize(file));
+    }
+    if (change.target) {
+      const file = resolveSafeServerPath(root, path.join("mods", path.basename(change.target)));
+      if (!change.staged || targets.has(normalize(file))) throw new Error("Duplicate or missing projected mod");
+      targets.add(normalize(file));
+    }
+  }
   for (const entry of entries) {
     if (!entry.isFile()) throw new Error("Unverified entry in mods directory: " + entry.name);
     if (entry.name.endsWith(".disabled")) continue;
     if (!entry.name.endsWith(".jar")) throw new Error("Unverified entry in mods directory: " + entry.name);
     const file = resolveSafeServerPath(root, path.join("mods", entry.name));
+    if (removed.has(normalize(file))) continue;
+    if (targets.has(normalize(file))) throw new Error("Projected mod would overwrite an existing file: " + entry.name);
     const stat = await assertRegularServerFile(file);
     if (stat.size > 512 * 1024 * 1024) throw new Error("Fabric mod JAR exceeds size limit");
     candidates.push(...await inspect(file, entry.name, budget));
+  }
+  for (const change of changes) {
+    if (!change.target || !change.staged) continue;
+    // Staged files must be regular files inside the server's transaction directory.
+    const relative = path.relative(root, change.staged);
+    const segments = relative.split(path.sep);
+    if (segments.length !== 3 || segments[0] !== ".catalyst" || !segments[1].startsWith("addon-transaction-")) throw new Error("Invalid Fabric staging path");
+    const file = resolveSafeServerPath(root, relative);
+    const stat = await assertRegularServerFile(file);
+    if (stat.size > 512 * 1024 * 1024) throw new Error("Fabric mod JAR exceeds size limit");
+    const inspected = await inspect(file, path.basename(change.target), budget);
+    if (!inspected.length) throw new Error("Selected mod is client-only: " + path.basename(change.target));
+    candidates.push(...inspected);
   }
   return verifyFabricGraph(candidates, runtime);
 }

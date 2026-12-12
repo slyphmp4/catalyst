@@ -171,6 +171,8 @@ try {
       projectType: ModrinthProjectType
     ): Promise<ModrinthInstallEntry[]> =>
       ipcRenderer.invoke("listModrinthInstalls", serverId, projectType),
+    previewFabricInstall: (serverId: string, request: import("@shared/types").ModrinthInstallRequest): Promise<import("@shared/types").FabricInstallPreview> =>
+      ipcRenderer.invoke("previewFabricInstall", serverId, request),
     installModrinthProject: (
       serverId: string,
       request: ModrinthInstallRequest

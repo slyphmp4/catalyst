@@ -127,6 +127,7 @@ declare global {
       getModrinthProject: GetModrinthProjectFn;
       listModrinthVersions: ListModrinthVersionsFn;
       listModrinthInstalls: ListModrinthInstallsFn;
+      previewFabricInstall: (id: string, request: import("@shared/types").ModrinthInstallRequest) => Promise<import("@shared/types").FabricInstallPreview>;
       installModrinthProject: InstallModrinthProjectFn;
       updateModrinthInstall: UpdateModrinthInstallFn;
       removeModrinthInstall: RemoveModrinthInstallFn;

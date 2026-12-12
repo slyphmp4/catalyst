@@ -94,6 +94,7 @@ import type {
     ModrinthProjectType,
     ModrinthProjectDetails,
     ModrinthVersionOption,
+    FabricInstallPreview,
     ModrinthGalleryImage,
     BackupEntry,
     NgrokStatus,
@@ -975,10 +976,15 @@ export function ServerDetailPage() {
     const [modrinthGalleryPreview, setModrinthGalleryPreview] = useState<ModrinthGalleryImage | null>(null)
     const [modrinthInstallOpen, setModrinthInstallOpen] = useState(false)
     const [modrinthInstallTarget, setModrinthInstallTarget] = useState<ModrinthInstallTarget | null>(null)
+    const [fabricPreview, setFabricPreview] = useState<{ key: string; plan: FabricInstallPreview } | null>(null)
+    const [fabricPreviewBusy, setFabricPreviewBusy] = useState(false)
+    const [fabricPreviewError, setFabricPreviewError] = useState("")
     const [modrinthVersions, setModrinthVersions] = useState<ModrinthVersionOption[]>([])
     const [modrinthVersionsLoading, setModrinthVersionsLoading] = useState(false)
     const [modrinthVersionsError, setModrinthVersionsError] = useState<string | null>(null)
     const [selectedModrinthVersionId, setSelectedModrinthVersionId] = useState<string>("")
+    const fabricPreviewKey = JSON.stringify([id, server?.version, server?.fabricLoaderVersion, modrinthInstallTarget?.projectId, selectedModrinthVersionId])
+    const currentFabricPreview = fabricPreview?.key === fabricPreviewKey ? fabricPreview.plan : null
     const [showModrinthAlternates, setShowModrinthAlternates] = useState(false)
     const modrinthDetailCacheRef = useRef(new Map<string, ModrinthProjectDetails>())
     const modrinthDetailRequestsRef = useRef(new Map<string, Promise<ModrinthProjectDetails>>())
@@ -1760,7 +1766,7 @@ export function ServerDetailPage() {
         }
     }, [activeTab, modrinthContext, modrinthResults.length, modrinthLoading, modrinthQuery, handleSearchModrinth])
 
-    const performInstallModrinth = async (target: ModrinthInstallTarget, versionId: string) => {
+    const performInstallModrinth = async (target: ModrinthInstallTarget, versionId: string, approvedPlan?: string) => {
         if (!id || !modrinthContext || !server) return
         setModrinthInstalling((prev) => ({ ...prev, [target.projectId]: true }))
         const result = await window.context.installModrinthProject(id, {
@@ -1769,6 +1775,7 @@ export function ServerDetailPage() {
             loader: modrinthContext.loader,
             gameVersion: server.version,
             versionId,
+            approvedPlan,
             title: target.title,
             slug: target.slug,
             iconUrl: target.iconUrl,
@@ -1791,6 +1798,8 @@ export function ServerDetailPage() {
         }
         setModrinthDetailOpen(false)
         setModrinthInstallTarget(target)
+        setFabricPreview(null)
+        setFabricPreviewError("")
         setModrinthInstallOpen(true)
         setModrinthVersions([])
         setSelectedModrinthVersionId("")
@@ -1826,12 +1835,37 @@ export function ServerDetailPage() {
     }
 
     const handleConfirmModrinthInstall = async () => {
-        if (!modrinthInstallTarget || !selectedModrinthVersionId) return
+        if (!modrinthInstallTarget || !selectedModrinthVersionId || !id || !server || !modrinthContext) return
+        if (server.framework === "Fabric") {
+            if (server.status !== "Offline" || fabricPreviewBusy) return
+            if (!currentFabricPreview) {
+                setFabricPreviewBusy(true)
+                setFabricPreviewError("")
+                try {
+                    const plan = await window.context.previewFabricInstall(id, {
+                        projectId: modrinthInstallTarget.projectId, projectType: "mod", loader: "fabric",
+                        gameVersion: server.version, versionId: selectedModrinthVersionId,
+                    })
+                    setFabricPreview({ key: fabricPreviewKey, plan })
+                } catch (error) {
+                    setFabricPreviewError(error instanceof Error ? error.message : "Could not resolve dependencies")
+                } finally { setFabricPreviewBusy(false) }
+                return
+            }
+            const token = currentFabricPreview.token
+            setFabricPreview(null)
+            await performInstallModrinth(modrinthInstallTarget, selectedModrinthVersionId, token)
+            return
+        }
         await performInstallModrinth(modrinthInstallTarget, selectedModrinthVersionId)
     }
 
     const handleUpdateModrinth = async (entry: ModrinthInstallEntry) => {
         if (!id || !modrinthContext || !server) return
+        if (server.framework === "Fabric") {
+            await handleOpenModrinthInstall(entry)
+            return
+        }
         setModrinthUpdating((prev) => ({ ...prev, [entry.projectId]: true }))
         const result = await window.context.updateModrinthInstall(id, {
             projectId: entry.projectId,
@@ -4095,6 +4129,20 @@ export function ServerDetailPage() {
                         )}
                     </div>
 
+                    {server.framework === "Fabric" && <div className="mt-3 space-y-2">
+                        {server.status !== "Offline" && <p className="text-sm text-muted-foreground">Stop the server to install or change mods.</p>}
+                        {fabricPreviewError && <Alert variant="destructive"><AlertDescription>{fabricPreviewError}</AlertDescription></Alert>}
+                        {currentFabricPreview && <div className="rounded-lg border border-border p-3 space-y-2">
+                            <p className="text-sm font-medium">Dependency plan</p>
+                            <div className="max-h-40 overflow-auto space-y-1">
+                                {currentFabricPreview.entries.map(item => <div key={item.projectId} className="flex items-center justify-between gap-2 text-xs">
+                                    <span className="min-w-0 break-words">{item.title} · {item.versionNumber}</span>
+                                    <Badge variant="outline">{item.action}</Badge>
+                                </div>)}
+                            </div>
+                            <p className="text-xs text-muted-foreground">Downloaded JAR metadata and the resulting mod set will be checked before installation.</p>
+                        </div>}
+                    </div>}
                     <div className="mt-6 flex justify-end gap-2">
                         <Button variant="outline" onClick={() => setModrinthInstallOpen(false)}>
                             Cancel
@@ -4105,7 +4153,8 @@ export function ServerDetailPage() {
                                 !selectedModrinthVersionId ||
                                 !modrinthInstallTarget ||
                                 !!modrinthVersionsError ||
-                                modrinthVersionsLoading ||
+                                modrinthVersionsLoading || fabricPreviewBusy ||
+                                (server.framework === "Fabric" && server.status !== "Offline") ||
                                 !!(modrinthInstallTarget && modrinthInstalling[modrinthInstallTarget.projectId])
                             }
                         >
@@ -4114,7 +4163,7 @@ export function ServerDetailPage() {
                             ) : (
                                 <Download className="mr-2 h-4 w-4" />
                             )}
-                            {selectedModrinthVersionId === recommendedModrinthVersion?.id ? "Install recommended" : "Install selected"}
+                            {server.framework === "Fabric" ? (fabricPreviewBusy ? "Resolving..." : currentFabricPreview ? "Confirm installation" : "Review dependencies") : selectedModrinthVersionId === recommendedModrinthVersion?.id ? "Install recommended" : "Install selected"}
                         </Button>
                     </div>
                 </DialogContent>

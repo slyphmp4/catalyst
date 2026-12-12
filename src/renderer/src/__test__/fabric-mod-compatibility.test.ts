@@ -31,6 +31,23 @@ describe("Fabric version predicates", () => {
   });
 });
 describe("Fabric JAR compatibility", () => {
+  test("validates the future mod set with staged replacements and dependencies, without touching live files", async () => {
+    await write("main.jar",jar({id:"mainmod",depends:{library:">=2"}}));
+    await write("library.jar",jar({id:"library",version:"1"}));
+    const dir = path.join(root,".catalyst","addon-transaction-test");
+    await fs.mkdir(dir,{recursive:true});
+    const staged = path.join(dir,"download-0");
+    await fs.writeFile(staged,jar({id:"library",version:"2"}));
+    const previous = path.join(root,"mods","library.jar");
+    const changes = [{previous,target:previous,staged}];
+    const before = await fs.readFile(previous);
+    await expect(assertFabricModCompatibility(root,runtime)).rejects.toThrow("library");
+    expect(await assertFabricModCompatibility(root,runtime,changes)).toEqual([]);
+    expect(await fs.readFile(previous)).toEqual(before);
+    await fs.writeFile(staged,jar({id:"library",version:"2",depends:{fabricloader:">=0.30"}}));
+    await expect(assertFabricModCompatibility(root,runtime,changes)).rejects.toThrow("fabricloader");
+    expect(await fs.readFile(previous)).toEqual(before);
+  });
   test("validates manual JARs, nested dependencies, aliases and warnings", async () => {
     const nested = jar({id:"library",provides:["library_alias"],version:"2.1"});
     await write("main.jar",jar({id:"mainmod",depends:{fabricloader:">=0.20",minecraft:"26.4",java:">=25",library_alias:"2.x"},

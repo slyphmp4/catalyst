@@ -258,9 +258,15 @@ export type ModrinthInstallRequest = {
   loader?: string;
   gameVersion?: string;
   versionId?: string;
+  approvedPlan?: string;
   title?: string;
   slug?: string;
   iconUrl?: string;
+};
+
+export type FabricInstallPreview = {
+  token: string;
+  entries: { projectId: string; versionId: string; title: string; versionNumber: string; action: "install" | "replace" | "keep" }[];
 };
 
 export type ModrinthVersionOption = {
