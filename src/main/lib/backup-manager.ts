@@ -7,13 +7,13 @@
 
 import fs from 'fs';
 import path from 'path';
-import AdmZip from 'adm-zip';
+import { extractBackupArchive } from './backup-extract';
 import { Worker } from 'worker_threads';
 import { BackupEntry } from '@shared/types';
 import { getServer, updateServerSettings, getServers } from './server-manager';
 import { WebContents } from 'electron';
 import { isRunning } from './server-runner';
-import { isPathWithin, resolveSafeServerPath, sanitizeDownloadFileName, renameWithoutOverwrite, assertRegularServerFile } from './safety';
+import { resolveSafeServerPath, sanitizeDownloadFileName, renameWithoutOverwrite, assertRegularServerFile } from './safety';
 import { acquireServerLifecycleLock } from './server-lifecycle-lock';
 import { replaceServerFiles } from './backup-restore';
 
@@ -345,21 +345,9 @@ export async function restoreBackup(serverId: string, filename: string): Promise
     }
     await assertRegularServerFile(zipPath);
 
-    const zip = new AdmZip(zipPath);
-    const entries = zip.getEntries();
-    if (!entries.some(entry => !entry.isDirectory)) throw new Error('Backup contains no files');
-    for (const entry of entries) {
-      const parts = entry.entryName.split(/[\\/]/).filter(Boolean);
-      if (!parts.length || parts[0].toLowerCase() === BACKUP_DIR_NAME ||
-          path.posix.isAbsolute(entry.entryName) || path.win32.isAbsolute(entry.entryName) ||
-          parts.some(part => part === '.' || part === '..' || /[<>:"|?*\x00-\x1f]/.test(part) || /[. ]$/.test(part)) ||
-          !isPathWithin(path.resolve(serverPath, ...parts), serverPath)) {
-        throw new Error(`Unsafe backup entry: ${entry.entryName}`);
-      }
-    }
-    // Extract into an exclusive temporary directory before touching live files.
+    // Fully verify and stage the archive before changing the live server.
     stagingPath = await fs.promises.mkdtemp(path.join(path.dirname(serverPath), '.catalyst-restore-'));
-    zip.extractAllTo(stagingPath, true);
+    await extractBackupArchive(zipPath, stagingPath, BACKUP_DIR_NAME);
 
     const safetyBackup = await createBackupInternal(serverId, `Before restore ${new Date().toISOString().slice(0, 16).replace('T', ' ')}`);
     if (!safetyBackup.success) {
