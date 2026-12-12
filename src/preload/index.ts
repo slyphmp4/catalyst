@@ -86,6 +86,7 @@ try {
     createServer: (params: Parameters<CreateServerFn>[0]) =>
       ipcRenderer.invoke("createServer", params),
     getServers: () => ipcRenderer.invoke("getServers"),
+    changeVelocityNetwork: (proxyId:string, action:import("../shared/velocity-network").NetworkAction) => ipcRenderer.invoke("changeVelocityNetwork",proxyId,action),
     deleteServer: (serverId: string) => ipcRenderer.invoke("deleteServer", serverId),
     onServerCreationProgress: (handler: (progress: ServerCreationProgress) => void) => {
       const listener = (_event: unknown, progress: ServerCreationProgress) =>

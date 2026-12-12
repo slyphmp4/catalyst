@@ -39,8 +39,9 @@ import {
 } from "@/components/ui/pagination"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Spinner } from "@/components/ui/spinner"
-import { MoreVertical, Server, Plus, CheckCircle2, Upload, Pencil, FolderOpen, Trash2, ChevronRight } from "lucide-react"
+import { MoreVertical, Server, Plus, CheckCircle2, Upload, Pencil, FolderOpen, Trash2, ChevronRight, Link2 } from "lucide-react"
 import type { ServerRecord, ServerCreationProgress, FabricLoaderCatalog } from "@shared/types"
+import { canAutoLinkBackend } from "@shared/velocity-network"
 import { recommendVelocityHeapMB } from "@shared/velocity-policy"
 import { useServerStore } from "@/stores/serverStore"
 
@@ -97,6 +98,9 @@ export function ServersPage() {
     const [creationProgress, setCreationProgress] = useState<ServerCreationProgress | null>(null)
     const [creationError, setCreationError] = useState<string | null>(null)
     const [enableAnalytics, setEnableAnalytics] = useState(true)
+    const [creationWarning, setCreationWarning] = useState<string|null>(null)
+    const [proxyId, setProxyId] = useState(searchParams.get("proxy") || "none")
+    const proxies = servers.filter(s=>s.framework==="Velocity")
 
     // Import state
     const [showImportDialog, setShowImportDialog] = useState(false)
@@ -222,6 +226,7 @@ export function ServersPage() {
         isCreatingRef.current = true
         setCreationProgress(null)
         setCreationError(null)
+        setCreationWarning(null)
 
         const result = await window.context.createServer({
             name: newServerName.trim(),
@@ -230,6 +235,7 @@ export function ServersPage() {
             // Pin the exact displayed resolution so a catalog refresh cannot change the user\u0027s choice.
             fabricLoaderSelection: framework === "Fabric" ? resolvedLoader?.version : undefined,
             ramMB: effectiveRamMB,
+            proxyId: canAutoLinkBackend(framework,version) && proxies.some(p=>p.id===proxyId) ? proxyId : undefined,
             enableAnalytics: enableAnalytics && (framework === "Paper" || framework === "Purpur"),
         })
 
@@ -248,6 +254,8 @@ export function ServersPage() {
             setRamOption("4096")
             setCustomRamMB("")
             setShowCreateForm(false)
+            setProxyId("none")
+            setCreationWarning(result.warning ?? null)
             flashSuccess(`Server "${result.server.name}" was created.`)
         } else {
             setCreationError(result.error || "Unknown error occurred")
@@ -393,6 +401,7 @@ export function ServersPage() {
                 </div>
             </header>
 
+            {creationWarning && <Alert variant="destructive"><AlertDescription>{creationWarning}</AlertDescription><Button variant="ghost" size="sm" onClick={()=>setCreationWarning(null)}>Dismiss</Button></Alert>}
             <AnimatePresence>
                 {successMessage && (
                     <motion.div
@@ -516,7 +525,7 @@ export function ServersPage() {
                                 )}
                                 {framework === "Velocity" ? <div className="rounded-lg border border-border p-3 text-sm">
                                     <p className="font-medium">Automatic memory · {formatRam(effectiveRamMB)}</p>
-                                    <p className="text-xs text-muted-foreground mt-1">Velocity is a proxy. Configure backend servers in velocity.toml after creation.</p>
+                                    <p className="text-xs text-muted-foreground mt-1">Velocity is a proxy. Use its Network tab after creation to connect game servers.</p>
                                 </div> : <div className="grid gap-2">
                                     <FieldLabel>RAM</FieldLabel>
                                     <Select value={ramOption} onValueChange={setRamOption} disabled={isCreating}>
@@ -551,6 +560,14 @@ export function ServersPage() {
                                     )}
                                 </div>}
 
+                                {framework !== "Velocity" && proxies.length > 0 && <div className="grid gap-2 rounded-lg border border-border p-3">
+                                    <FieldLabel>Connect to Velocity (optional)</FieldLabel>
+                                    <Select value={proxies.some(p=>p.id===proxyId)?proxyId:"none"} onValueChange={setProxyId} disabled={isCreating||!canAutoLinkBackend(framework,version)}>
+                                        <SelectTrigger><SelectValue placeholder="Choose a proxy" /></SelectTrigger>
+                                        <SelectContent><SelectItem value="none">Standalone server</SelectItem>{proxies.map(p=><SelectItem key={p.id} value={p.id} disabled={p.status!=="Offline"&&p.status!=="Idle"}>{p.name} · {p.status}</SelectItem>)}</SelectContent>
+                                    </Select>
+                                    <p className="text-xs text-muted-foreground">{canAutoLinkBackend(framework,version)?"Catalyst will assign a local port and configure secure forwarding. The proxy must be stopped.":"This platform/version needs a dedicated forwarding adapter. Automatic linking is not supported yet."}</p>
+                                </div>}
                                 {(framework === "Paper" || framework === "Purpur") && (
                                     <div className="flex items-center justify-between rounded-lg border border-border bg-background/60 p-3.5">
                                         <div>
@@ -650,7 +667,7 @@ export function ServersPage() {
                             >
                                 <span className={`status-dot ${STATUS_DOT[server.status]}`} />
                                 <div className="min-w-0 flex-1">
-                                    <p className="truncate text-[13.5px] font-medium text-foreground">{server.name}</p>
+                                    <p className="flex items-center gap-1.5 text-[13.5px] font-medium text-foreground"><span className="truncate">{server.name}</span>{server.proxyLink && <Link2 className="h-3.5 w-3.5 shrink-0 text-primary" aria-label="Linked to Velocity"><title>{`Connected to ${proxies.find(p=>p.id===server.proxyLink?.proxyId)?.name??"Velocity"}`}</title></Link2>}</p>
                                     <p className="mt-0.5 text-[12px] text-muted-foreground">
                                         {server.framework} {server.version}{server.framework === "Fabric" && server.fabricLoaderVersion ? " · Loader " + server.fabricLoaderVersion : ""} · {formatRam(server.ramMB)}
                                     </p>

@@ -1,3 +1,4 @@
+import { validateNetworkStart } from "./velocity-network";
 import { acquireServerLifecycleLock } from "./server-lifecycle-lock";
 import { parsePlayerSignal, applyPlayerSignal } from "./player-signal";
 import { assertNoPendingRestore } from "./restore-guard";
@@ -407,6 +408,7 @@ export async function startServer(
     const server = await getServer(serverId);
     if (!server) return { success: false, error: "Server not found" };
     await assertNoPendingRestore(server.serverPath);
+    await validateNetworkStart(server, await getServers());
     if (startup.cancelled) throw new Error("Startup cancelled");
     startingPublished = true;
     await publishStatus(serverId, "Starting", mainWindow);
@@ -648,7 +650,7 @@ export async function restartServer(
   
   if (ngrokEnabled && hasToken) {
     const server = await getServer(serverId);
-    if (server && server.framework !== "Velocity") {
+    if (server && server.framework !== "Velocity" && !server.proxyLink) {
       // Get the server port from properties file
       const properties = await getServerProperties(server.serverPath, server.framework);
       const portProp = properties.find(p => p.key === "server-port");

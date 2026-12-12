@@ -1,6 +1,8 @@
 import { useState, useEffect, useMemo, useCallback, useRef, type ReactNode } from "react"
 import { AnalyticsTab } from "@/components/AnalyticsTab"
 import { ConsoleTab } from "@/components/ConsoleTab"
+import { Link2 } from "lucide-react"
+import { VelocityNetworkTab } from "@/components/VelocityNetworkTab"
 import { FabricLoaderSettings } from "@/components/FabricLoaderSettings"
 import { useParams, useNavigate, useSearchParams } from "react-router-dom"
 import { Badge } from "@/components/ui/badge"
@@ -1327,6 +1329,7 @@ export function ServerDetailPage() {
             setEulaDialogOpen(true)
             return
         }
+        if ((storeServer??server).proxyLink) { await doStartServer(false); return }
         // Check if ngrok is enabled globally (not just per-server setting)
         const ngrokEnabled = await window.context.isNgrokEnabled()
         const hasToken = await window.context.isNgrokAuthtokenConfigured()
@@ -1374,6 +1377,7 @@ export function ServerDetailPage() {
         const result = await window.context.acceptEula(id)
         if (result.success) {
             setServer((prev) => prev ? { ...prev, eulaAccepted: true } : prev)
+            if ((storeServer??server)?.proxyLink) { await doStartServer(false); return }
             
             // Check if ngrok is enabled globally and if we have a saved token
             const ngrokEnabled = await window.context.isNgrokEnabled()
@@ -2180,7 +2184,7 @@ export function ServerDetailPage() {
                     {/* Name + meta */}
                     <div className="flex-1 min-w-0">
                         <div className="flex items-center justify-between gap-4">
-                            <h1 className="text-2xl font-bold tracking-tight">{server.name}</h1>
+                            <h1 className="flex items-center gap-2 text-2xl font-bold tracking-tight">{server.name}{(storeServer??server).proxyLink && <Link2 className="h-4 w-4 text-primary" aria-label="Linked to Velocity" />}</h1>
                             <div className="flex items-center gap-2 shrink-0">
                                 <Button
                                     variant="ghost"
@@ -2287,6 +2291,7 @@ export function ServerDetailPage() {
                     <TabsList>
                         <TabsTrigger value="overview">Overview</TabsTrigger>
                         <TabsTrigger value="library">Content</TabsTrigger>
+                        {server.framework==="Velocity" && <TabsTrigger value="network">Network</TabsTrigger>}
                         <TabsTrigger value="files" onClick={() => handleLoadFiles(currentPath)}>Files</TabsTrigger>
                         <TabsTrigger value="settings" onClick={loadBackups}>Settings</TabsTrigger>
                         {server.framework !== "Velocity" && <><TabsTrigger value="properties" onClick={() => { handleLoadProperties(); handleLoadWhitelist(); handleLoadBanlist(); }}>Properties</TabsTrigger>
@@ -2294,6 +2299,7 @@ export function ServerDetailPage() {
                     </TabsList>
                 </div>
 
+                {server.framework==="Velocity" && <TabsContent value="network" className="mt-0 px-8 pt-6"><VelocityNetworkTab proxyId={server.id}/></TabsContent>}
                 {/* Overview Tab */}
                 <TabsContent value="overview" className="mt-0 px-8 pt-6">
                     {/* Live metrics */}

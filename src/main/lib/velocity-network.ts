@@ -300,3 +300,11 @@ export async function validateNetworkStart(server:ServerRecord,records:ServerRec
       ![secret,JSON.stringify(secret),"'"+secret+"'"].includes(yamlField(paper,velocityPath("secret")).value??""))throw new Error("Managed forwarding configuration changed for "+backend.name+". Repair or detach the network before starting.");
   }
 }
+
+export async function assertNetworkFileEditable(id:string,relativePath:string){
+  await assertNetworkTransactionClear();
+  if(!await isNetworkMember(id))return;
+  const normalized=relativePath.replace(/\\/g,"/").split("/").filter(p=>p&&p!==".").join("/").toLowerCase();
+  const owned=["velocity.toml","forwarding.secret","server.properties","config/paper-global.yml","spigot.yml"];
+  if(!normalized||owned.some(p=>p===normalized||p.startsWith(normalized+"/")))throw new Error("This file is managed by the Velocity network. Detach first.");
+}

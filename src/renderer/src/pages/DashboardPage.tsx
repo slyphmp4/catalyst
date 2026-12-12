@@ -10,6 +10,7 @@ import {
     Server,
     Square,
 } from "lucide-react"
+import { Link2 } from "lucide-react"
 import type { ServerRecord, ServerStats } from "@shared/types"
 import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
@@ -148,7 +149,7 @@ function ServerRow({ server, stats }: { server: ServerRecord; stats?: ServerStat
                             : "status-dot-offline"
                 }`} />
                 <div className="min-w-0">
-                    <div className="truncate text-[13.5px] font-medium text-foreground">{server.name}</div>
+                    <div className="flex items-center gap-1.5 text-[13.5px] font-medium text-foreground"><span className="truncate">{server.name}</span>{server.proxyLink && <Link2 className="h-3.5 w-3.5 text-primary shrink-0" aria-label="Linked to Velocity" />}</div>
                     <div className="mt-0.5 truncate text-[12px] text-muted-foreground">
                         {server.framework} {server.version}
                     </div>

@@ -1,3 +1,4 @@
+import { decorateNetworkRecords, isNetworkMember, assertNetworkTransactionClear, assertNetworkFileEditable } from "./velocity-network";
 import { acquireServerLifecycleLock, withServerLifecycleLock } from "./server-lifecycle-lock";
 import { assertNoPendingRestore } from "./restore-guard";
 import { fabricLoaderService, fabricVersionsFromJar } from "./fabric-loader-service";
@@ -948,7 +949,7 @@ export async function updateFabricLoader(
 }
 
 export async function getServers(): Promise<ServerRecord[]> {
-  return loadServerList();
+  return decorateNetworkRecords(await loadServerList());
 }
 
 export async function deleteServer(
@@ -963,6 +964,8 @@ export async function deleteServer(
       return { success: false, error: "Server not found" };
     }
 
+    await assertNetworkTransactionClear();
+    if (await isNetworkMember(serverId)) throw new Error("Detach the server from its Velocity network before deleting it");
     if (server.status !== "Offline" && server.status !== "Idle") {
       return { success: false, error: "Stop the server before deleting it" };
     }
@@ -981,7 +984,7 @@ export async function deleteServer(
 }
 
 export async function getServer(id: string): Promise<ServerRecord | null> {
-  const servers = await loadServerList();
+  const servers = await getServers();
   return servers.find((s) => s.id === id) || null;
 }
 
@@ -1310,6 +1313,7 @@ export async function writeServerFile(
     const server = servers.find((s) => s.id === serverId);
     if (!server) return { success: false, error: "Server not found" };
     await assertNoPendingRestore(server.serverPath);
+    await assertNetworkFileEditable(serverId, relativePath);
 
     let targetPath: string;
     try {
@@ -1345,6 +1349,7 @@ export async function deleteServerFile(
       const server = servers.find((s) => s.id === serverId);
       if (!server) return { success: false, error: "Server not found" };
       await assertNoPendingRestore(server.serverPath);
+    await assertNetworkFileEditable(serverId, relativePath);
 
       let targetPath: string;
       try {
@@ -1373,6 +1378,7 @@ export async function renameServerFile(
       const server = servers.find((s) => s.id === serverId);
       if (!server) return { success: false, error: "Server not found" };
       await assertNoPendingRestore(server.serverPath);
+    await assertNetworkFileEditable(serverId, relativePath);
 
       let safeNewName: string;
       try {
@@ -1399,7 +1405,8 @@ export async function renameServerFile(
       }
 
       try {
-          await renameWithoutOverwrite(oldPath, newPath);
+          await assertNetworkFileEditable(serverId, path.relative(serverRoot, newPath));
+      await renameWithoutOverwrite(oldPath, newPath);
           return { success: true };
       } catch (err) {
           const msg = err instanceof Error ? err.message : "Unknown error";
@@ -1418,6 +1425,7 @@ export async function copyServerFile(
       const server = servers.find((s) => s.id === serverId);
       if (!server) return { success: false, error: "Server not found" };
       await assertNoPendingRestore(server.serverPath);
+    await assertNetworkFileEditable(serverId, relativePath);
 
       let safeNewName: string;
       try {
@@ -1444,7 +1452,8 @@ export async function copyServerFile(
       }
 
       try {
-          await copyWithoutOverwrite(sourcePath, destPath);
+          await assertNetworkFileEditable(serverId, path.relative(serverRoot, destPath));
+      await copyWithoutOverwrite(sourcePath, destPath);
           return { success: true };
       } catch (err) {
           const msg = err instanceof Error ? err.message : "Unknown error";

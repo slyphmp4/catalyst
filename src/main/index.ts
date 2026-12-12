@@ -1,3 +1,5 @@
+import { changeVelocityNetwork, isNetworkMember, assertNetworkTransactionClear } from "./lib/velocity-network";
+import type { NetworkAction } from "@shared/velocity-network";
 import { acquireServerLifecycleLock } from "./lib/server-lifecycle-lock";
 import { assertNoPendingRestore } from "./lib/restore-guard";
 import { app, shell, BrowserWindow, ipcMain, dialog, type IpcMainInvokeEvent, type IpcMainEvent, type WebContents } from "electron";
@@ -395,7 +397,17 @@ app.whenReady().then(() => {
     if (!mainWindow) {
       return { success: false, error: "No window available" };
     }
-    return createServer(params, mainWindow);
+    const result = await createServer(params, mainWindow);
+    if (result.success && result.server && params.proxyId && result.server.framework !== "Velocity") {
+      const link = await changeVelocityNetwork(await getServers(), params.proxyId, {type:"attach",backendId:result.server.id}, id=>isRunning(id)||isBackupInProgress(id));
+      if (!link.success) return {...result,warning:"Server created, but proxy connection failed: "+link.error};
+      return {...result,server:await getServer(result.server.id) ?? result.server};
+    }
+    return result;
+  });
+
+  handleTrusted("changeVelocityNetwork", async (_event, proxyId:string, action:NetworkAction) => {
+    return changeVelocityNetwork(await getServers(),proxyId,action,id=>isRunning(id)||isBackupInProgress(id));
   });
 
   handleTrusted("getServers", async () => {
@@ -403,6 +415,7 @@ app.whenReady().then(() => {
   });
 
   handleTrusted("deleteServer", async (_event, serverId: string) => {
+    if (await isNetworkMember(serverId)) return {success:false,error:"Detach this server from its Velocity network before deleting it"};
     const mainWindow = BrowserWindow.getAllWindows()[0];
     if (isRunning(serverId)) {
       const stopResult = await stopServer(serverId, mainWindow);
@@ -463,6 +476,7 @@ app.whenReady().then(() => {
     const server = await getServer(id);
     if (!server) return { success: false, error: "Server not found" };
     if (server.framework === "Velocity") return { success: false, error: "Edit velocity.toml instead of server.properties" };
+    if (server.proxyLink) return {success:false,error:"Properties are managed by the Velocity network. Detach before editing."};
     const result = await saveServerProperties(server.serverPath, properties);
     if (result.success) {
       const maxPlayers = properties.find((property) => property.key === "max-players")?.value;
@@ -739,6 +753,9 @@ app.whenReady().then(() => {
   });
 
   handleTrusted("startNgrok", async (_event, serverId: string, port: number) => {
+    await assertNetworkTransactionClear();
+    const server = await getServer(serverId);
+    if (server?.proxyLink) return {success:false,error:"Expose only the Velocity proxy, not a linked backend"};
     const mainWindow = BrowserWindow.getAllWindows()[0];
     if (!mainWindow) {
       return { success: false, error: "No window available" };

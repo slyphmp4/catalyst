@@ -117,6 +117,7 @@ export type ProcessPriority = "Low" | "Normal" | "High";
 export type ServerRuntimeStatus = "Starting" | "Online" | "Stopping" | "Offline" | "Idle";
 
 export type ServerRecord = {
+  proxyLink?: import("./velocity-network").ProxyLink;
   id: string;
   name: string;
   framework: string;
@@ -174,6 +175,7 @@ export type CreateServerParams = {
   fabricLoaderSelection?: FabricLoaderSelection;
   ramMB: number;
   enableAnalytics?: boolean;
+  proxyId?: string;
 };
 
 export type ServerCreationProgress = {
@@ -187,6 +189,7 @@ export type ServerCreationProgress = {
 export type CreateServerResult = {
   success: boolean;
   server?: ServerRecord;
+  warning?: string;
   error?: string;
 };
 

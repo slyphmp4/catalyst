@@ -93,6 +93,7 @@ declare global {
       updateFabricLoader: (id: string, selection: string) => Promise<{ success: boolean; error?: string }>;
       createServer: CreateServerFn;
       getServers: GetServersFn;
+      changeVelocityNetwork: (proxyId:string, action:import("../shared/velocity-network").NetworkAction)=>Promise<import("../shared/velocity-network").NetworkResult>;
       getServer: GetServerFn;
       deleteServer: DeleteServerFn;
       onServerCreationProgress: OnServerCreationProgressFn;

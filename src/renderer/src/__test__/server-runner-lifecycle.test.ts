@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock("child_process", () => ({ spawn: mocks.spawn }));
 vi.mock("electron", () => ({}));
+vi.mock("../../../main/lib/velocity-network",()=>({validateNetworkStart:async()=>{}}));
 vi.mock("../../../main/lib/server-manager", () => ({
   getServer: mocks.getServer, getServers: async () => [],
   updateServerStatus: mocks.updateStatus, getServerProperties: async () => [],
