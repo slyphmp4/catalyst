@@ -327,14 +327,15 @@ export async function listModrinthVersions(
   loader?: string,
   gameVersion?: string
 ): Promise<ModrinthVersionOption[]> {
-  let versions = await fetchModrinthVersions(projectId, loader, gameVersion);
-  if (versions.length === 0 && gameVersion) {
+  let versions = await fetchModrinthVersions(projectId, loader, loader === "velocity" ? undefined : gameVersion);
+  if (loader === "velocity") versions = versions.filter(version => version.loaders?.includes("velocity"));
+  if (loader !== "velocity" && versions.length === 0 && gameVersion) {
     versions = await fetchModrinthVersions(projectId, loader);
   }
-  if (versions.length === 0 && loader) {
+  if (loader !== "velocity" && versions.length === 0 && loader) {
     versions = await fetchModrinthVersions(projectId, undefined, gameVersion);
   }
-  if (versions.length === 0) {
+  if (loader !== "velocity" && versions.length === 0) {
     versions = await fetchModrinthVersions(projectId);
   }
   return versions.map((version) => {
@@ -421,7 +422,7 @@ function buildFacets(
   const facets: string[][] = [];
   facets.push([`project_type:${params.projectType}`]);
   if (params.projectType === "mod") facets.push(["server_side:required", "server_side:optional"]);
-  if (params.gameVersion && options?.includeVersion !== false) {
+  if (params.gameVersion && params.loader !== "velocity" && options?.includeVersion !== false) {
     facets.push([`versions:${params.gameVersion}`]);
   }
   if (params.loader && options?.includeLoader !== false) {
@@ -485,7 +486,7 @@ export async function searchModrinthProjects(
     data = await trySearch(buildFacets(params));
   } catch (err) {
     const message = err instanceof Error ? err.message : "";
-    if (params.projectType !== "mod" && message.includes("400")) {
+    if (params.projectType !== "mod" && params.loader !== "velocity" && message.includes("400")) {
       try {
         data = await trySearch(buildFacets(params, { includeLoader: false }));
       } catch (innerErr) {
@@ -504,7 +505,7 @@ export async function searchModrinthProjects(
   }
 
   return {
-    hits: data.hits.filter(hit => params.projectType !== "mod" || supportsServer(hit.server_side)).map((hit) => ({
+    hits: data.hits.filter(hit => (params.projectType !== "mod" || supportsServer(hit.server_side)) && (params.loader !== "velocity" || hit.categories?.includes("velocity"))).map((hit) => ({
       projectId: hit.project_id,
       slug: hit.slug,
       title: hit.title,
@@ -533,7 +534,8 @@ async function getLatestVersion(
   loader?: string,
   gameVersion?: string
 ): Promise<ModrinthVersion> {
-  const versions = await fetchModrinthVersions(projectId, loader, gameVersion);
+  const fetched = await fetchModrinthVersions(projectId, loader, loader === "velocity" ? undefined : gameVersion);
+  const versions = loader === "velocity" ? fetched.filter(version => version.loaders?.includes("velocity")) : fetched;
   if (versions.length === 0) {
     throw new Error("No compatible versions found");
   }
@@ -544,7 +546,7 @@ async function getLatestVersion(
 async function getVersionById(
   projectId: string,
   versionId: string,
-  _loader?: string,
+  loader?: string,
   _gameVersion?: string
 ): Promise<ModrinthVersion> {
   const versions = await fetchModrinthVersions(projectId);
@@ -552,6 +554,7 @@ async function getVersionById(
   if (!version) {
     throw new Error("Selected version was not found on Modrinth");
   }
+  if (loader === "velocity" && !version.loaders?.includes("velocity")) throw new Error("Selected plugin version does not support Velocity");
   return version;
 }
 
@@ -684,6 +687,7 @@ async function installVersionWithDependencies(
   changes: AddonChange[],
   previewOnly = false
 ): Promise<ModrinthInstallEntry> {
+  if (request.loader === "velocity" && (request.projectType !== "plugin" || !version.loaders?.includes("velocity"))) throw new Error("Selected plugin version does not support Velocity");
   if (visited.has(request.projectId)) {
     const existing = entries.find((entry) => entry.projectId === request.projectId);
     if (existing) return existing;
@@ -701,6 +705,7 @@ async function installVersionWithDependencies(
     if (request.projectType === "mod") await assertServerModProject(dependencyProjectId);
     const alreadyInstalled = entries.find((entry) => entry.projectId === dependencyProjectId);
     if (alreadyInstalled) {
+      if (request.loader === "velocity" && alreadyInstalled.loader !== "velocity") throw new Error("Installed dependency is not a Velocity plugin: " + dependencyProjectId);
       if (alreadyInstalled.projectType !== request.projectType ||
           (dependency.version_id && alreadyInstalled.versionId !== dependency.version_id)) {
         throw new Error("Installed dependency has an incompatible version: " + dependencyProjectId);
