@@ -4,7 +4,7 @@ import { assertNoPendingRestore } from "./restore-guard";
 import { BrowserWindow } from "electron";
 import { spawn, ChildProcess } from "child_process";
 import { getProcessMemoryMB } from "./process-memory";
-import { createTpsParser, supportsTickQuery } from "./tps-parser";
+import { createTpsParser, supportsTickQuery, isTickFeedback } from "./tps-parser";
 import { isMinecraftReadyLine, createTickProbe, STARTUP_WARNING_MS, GRACEFUL_STOP_TIMEOUT_MS, FORCE_STOP_CONFIRM_MS } from "./startup-policy";
 import { ConsoleLine, ServerStats, ServerStatusUpdate } from "@shared/types";
 import { getServer, getServers, getServerProperties, updateServerStatus, installCatalystPlugin } from "./server-manager";
@@ -84,7 +84,7 @@ function isStatsLine(serverId: string, line: string): boolean {
   const pollUntil = internalPollUntil.get(serverId) ?? 0;
   if (now > pollUntil) return false;
 
-  return STATS_FILTER_PATTERNS.some((pattern) => pattern.test(line));
+  return isTickFeedback(line) || STATS_FILTER_PATTERNS.some((pattern) => pattern.test(line));
 }
 
 export function buildJavaArgs(ramMB: number, jarFile: string = "server.jar"): string[] {
@@ -279,6 +279,7 @@ function startStatsPolling(
   };
 
   let pollNumber = 0;
+  let reportedTickFailure = false;
   const poll = () => {
     const stats = serverStatsData.get(serverId);
     const child = runningServers.get(serverId);
@@ -291,7 +292,15 @@ function startStatsPolling(
       }
       const probe = tickProbes.get(serverId);
       if (supportsTickQuery(version) && probe?.shouldSend(Date.now())) writeServerCommand(child, "tick query");
-      if (probe?.isDisabled() && stats.tpsSource === "estimated") { stats.tps = null; delete stats.tpsSource; }
+      if (probe?.isDisabled()) {
+        if (stats.tpsSource === "estimated") { stats.tps = null; delete stats.tpsSource; }
+        if (!reportedTickFailure && !supportsInServerStats(framework)) {
+          reportedTickFailure = true;
+          sendConsoleLine(mainWindow, serverId, "No readable tick query response. Automatic TPS queries paused. Run tick query manually to inspect server feedback.", "system");
+        }
+      } else {
+        reportedTickFailure = false;
+      }
     }
     sendStats(mainWindow, { ...stats });
     void pollMemory();

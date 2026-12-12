@@ -25,7 +25,7 @@ export function createTickProbe(interval = 30_000, timeout = 15_000) {
       received = false;
       return true;
     },
-    acknowledge() { if (sentAt !== null) received = true; },
+    acknowledge() { if (sentAt !== null) { received = true; disabled = false; } },
     isDisabled() { return disabled; },
   };
 }

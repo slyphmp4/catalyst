@@ -2318,7 +2318,7 @@ export function ServerDetailPage() {
                             label="Tick rate"
                             value={isOnline && liveStats?.tps != null ? liveStats.tps.toFixed(1) : "-"}
                             suffix={liveStats?.tpsSource === "estimated" ? "est. TPS" : "TPS"}
-                            detail={liveStats?.tpsSource === "estimated" ? "Estimated from tick duration" : "20.0 is ideal"}
+                            detail={liveStats?.tpsSource === "estimated" ? "Estimated from tick duration" : isOnline && liveStats?.tps == null ? "Waiting for server tick data" : "20.0 is ideal"}
                             data={overviewHistory.map((point) => point.tps).filter((value) => value > 0)}
                             color="green"
                             precision={1}

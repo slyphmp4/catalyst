@@ -116,3 +116,18 @@ test("ignores restart-like mod output and does not automatically relaunch on exi
   expect(mocks.spawn).toHaveBeenCalledOnce();
   expect(isRunning("test")).toBe(false);
 });
+
+test("publishes Fabric tick feedback and continues bounded polling after valid responses",async()=>{
+  await startServer("test",window);
+  child.stdout.write('[Server thread/INFO] (Minecraft) Done (12.345s)! For help, type "help"\n');
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(child.commands.filter(c=>c==="tick query")).toEqual(["tick query"]);
+  child.stdout.write("[Server thread/INFO] (Minecraft) System chat: The game is running normally\n");
+  child.stdout.write("[Server thread/INFO] (Minecraft) System chat: Target tick rate: 20.0 per second.\n");
+  child.stdout.write("[Server thread/INFO] (Minecraft) System chat: Average time per tick: 100.0ms (Target: 50.0ms)\n");
+  expect(mocks.send).toHaveBeenCalledWith("serverStats",expect.objectContaining({serverId:"test",tps:10,tpsSource:"estimated"}));
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(child.commands.filter(c=>c==="tick query")).toEqual(["tick query","tick query"]);
+  child.close();
+  await vi.advanceTimersByTimeAsync(0);
+});
