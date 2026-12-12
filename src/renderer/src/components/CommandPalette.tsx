@@ -19,7 +19,10 @@ export function CommandPalette({ initialOpen = false }: { initialOpen?: boolean 
   const [open, setOpen] = useState(initialOpen)
   const [search, setSearch] = useState('')
   const navigate = useNavigate()
-  const { servers, startServer, stopServer, restartServer } = useServerStore()
+  const servers = useServerStore(state => state.servers)
+  const startServer = useServerStore(state => state.startServer)
+  const stopServer = useServerStore(state => state.stopServer)
+  const restartServer = useServerStore(state => state.restartServer)
 
   // Global shortcut + header button event
   useEffect(() => {
