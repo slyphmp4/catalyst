@@ -42,12 +42,11 @@ export function VelocityNetworkTab({proxyId}:{proxyId:string}) {
     <div className="rounded-xl border border-border bg-card/40 overflow-hidden">
       {proxy&&<div className="flex items-center justify-between px-4 py-3 bg-muted/25"><div className="flex items-center gap-2"><Link2 className="h-4 w-4 text-primary"/><span className="text-sm font-medium">{proxy.name}</span><span className="text-xs text-muted-foreground">Velocity</span></div><Status server={proxy}/></div>}
       {linked.length>0?<><div className="flex items-center gap-2 px-4 pt-3 pb-2 text-xs text-muted-foreground"><ArrowDown className="h-3.5 w-3.5"/>{linked.length} linked · {linked.filter(s=>s.status==="Online"&&proxy?.status==="Online").length} both online</div>{linked.map(s=>{
-        const ready=proxy?.status==="Online"&&s.status==="Online"
         const canChange=!busy&&!!proxy&&stopped(proxy)&&stopped(s)
         return <div key={s.id} className="flex items-center gap-3 border-t border-border px-4 py-3">
           <Server className="h-4 w-4 shrink-0 text-muted-foreground"/>
           <div className="min-w-0 flex-1"><button className="flex items-center gap-2 text-sm font-medium hover:underline" onClick={()=>navigate("/servers/"+s.id)}>{s.name}{s.proxyLink?.primary&&<Badge variant="secondary" className="font-normal">Default</Badge>}</button><p className="text-xs text-muted-foreground mt-0.5">{s.framework} · {s.proxyLink?.alias} · :{s.proxyLink?.port}</p></div>
-          <div className="flex flex-col items-end gap-0.5"><Status server={s}/><span className={"text-[11px] "+(ready?"text-emerald-500":"text-muted-foreground")} title={ready?"Both processes are online. Player login has not been tested.":"Route saved; one or both processes are offline."}>{ready?"Ready":"Linked"}</span></div>
+          <div className="flex shrink-0 items-center"><Status server={s}/></div>
           <DropdownMenu><DropdownMenuTrigger asChild><Button size="icon" variant="ghost" disabled={!canChange} aria-label={"Manage "+s.name} title={!canChange?"Stop both servers to change the link":"Manage connection"}><MoreHorizontal className="h-4 w-4"/></Button></DropdownMenuTrigger><DropdownMenuContent align="end">{!s.proxyLink?.primary&&<DropdownMenuItem onClick={()=>void run({type:"primary",backendId:s.id})}><Star className="h-4 w-4 mr-2"/>Make default</DropdownMenuItem>}<DropdownMenuItem onClick={()=>void run({type:"detach",backendId:s.id})}><Unlink className="h-4 w-4 mr-2"/>Disconnect</DropdownMenuItem></DropdownMenuContent></DropdownMenu>
         </div>
       })}</>:<div className="border-t border-border py-9 px-4 text-center text-sm text-muted-foreground">{games.length?"No servers linked yet.":"No game servers yet. Create one to connect it."}</div>}
