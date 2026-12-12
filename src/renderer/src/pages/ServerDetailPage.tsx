@@ -2,6 +2,7 @@ import { useState, useEffect, useMemo, useCallback, useRef, type ReactNode } fro
 import { AnalyticsTab } from "@/components/AnalyticsTab"
 import { ConsoleTab } from "@/components/ConsoleTab"
 import { Link2 } from "lucide-react"
+import { VelocityPropertiesTab } from "@/components/VelocityPropertiesTab"
 import { VelocityNetworkTab } from "@/components/VelocityNetworkTab"
 import { FabricLoaderSettings } from "@/components/FabricLoaderSettings"
 import { useParams, useNavigate, useSearchParams } from "react-router-dom"
@@ -151,6 +152,11 @@ const MODRINTH_LOADER_CATEGORIES = new Set([
 type PropertyCategory = "World" | "Players" | "Network" | "Gameplay" | "Advanced"
 
 const PROPERTY_CATEGORY_ORDER: PropertyCategory[] = ["World", "Players", "Network", "Gameplay", "Advanced"]
+
+function formatProxyConnectHost(host:string,localIp:string):string {
+    const address=host==="0.0.0.0"||host==="::"?localIp:host
+    return address.includes(":")?"["+address+"]":address
+}
 
 function getPropertyCategory(key: string): PropertyCategory {
     if (/^(level-|generator-|generate-|seed|difficulty|gamemode|hardcore|allow-nether)/.test(key)) return "World"
@@ -846,6 +852,7 @@ export function ServerDetailPage() {
     const shouldAutoStart = searchParams.get("start") === "true"
     const storeStats = useServerStore((state) => (id ? state.stats[id] : undefined))
     const storeServer = useServerStore((state) => state.servers.find((entry) => entry.id === id))
+    const linkedProxy = useServerStore(state=>state.servers.find(entry=>entry.id===storeServer?.proxyLink?.proxyId))
     const refreshServers = useServerStore((state) => state.refresh)
     const removeServerFromStore = useServerStore((state) => state.removeServer)
 
@@ -1464,7 +1471,9 @@ export function ServerDetailPage() {
 
     const handleCopyIP = async () => {
         const port = properties.find(p => p.key === "server-port")?.value || (server?.framework === "Velocity" ? "25577" : "25565")
-        const address = `${server?.framework === "Velocity" ? (properties.find(p => p.key === "server-ip")?.value || "127.0.0.1") : localIp}:${port}`
+        const host = server?.framework === "Velocity" ? (properties.find(p => p.key === "server-ip")?.value || "127.0.0.1") : localIp
+        const connectHost = host==="0.0.0.0"||host==="::" ? localIp : host
+        const address = `${connectHost.includes(":") ? "["+connectHost+"]" : connectHost}:${port}`
         await navigator.clipboard.writeText(address)
         setIpCopied(true)
         safeTimeout(() => setIpCopied(false), 2000)
@@ -2246,15 +2255,15 @@ export function ServerDetailPage() {
                                 <Layers className="h-3 w-3" />
                                 {server.framework} {server.framework === "Fabric" ? (server.fabricLoaderVersion || "Loader unknown") : server.version}
                             </Badge>
-                            <Badge
+                            {(storeServer??server).proxyLink ? <button type="button" onClick={()=>navigate("/servers/"+(storeServer??server).proxyLink!.proxyId)} className="inline-flex items-center gap-1.5 rounded-md border border-border px-2 py-0.5 text-xs text-muted-foreground hover:text-foreground" title="Open proxy. Both online indicates process readiness, not a verified player session."><Link2 className="h-3 w-3"/>{linkedProxy?.name??"Velocity"}<span className={`h-1.5 w-1.5 rounded-full ${linkedProxy?.status==="Online"&&isOnline?"bg-emerald-500":"bg-muted-foreground/50"}`}/></button> : <Badge
                                 variant="outline"
                                 className="gap-1.5 font-normal text-muted-foreground cursor-pointer hover:text-foreground transition-colors"
                                 onClick={handleCopyIP}
                             >
                                 <Globe className="h-3 w-3" />
-                                {ipCopied ? "Copied!" : `${server.framework === "Velocity" ? (properties.find(p => p.key === "server-ip")?.value || "127.0.0.1") : localIp}:${properties.find(p => p.key === "server-port")?.value || (server.framework === "Velocity" ? "25577" : "25565")}`}
-                            </Badge>
-                            {isOnline && (server.ngrokUrl || ngrokStatus?.publicUrl) && (
+                                {ipCopied ? "Copied!" : `${server.framework === "Velocity" ? formatProxyConnectHost(properties.find(p => p.key === "server-ip")?.value || "127.0.0.1",localIp) : localIp}:${properties.find(p => p.key === "server-port")?.value || (server.framework === "Velocity" ? "25577" : "25565")}`}
+                            </Badge>}
+                            {!(storeServer??server).proxyLink && isOnline && (server.ngrokUrl || ngrokStatus?.publicUrl) && (
                                 <Badge
                                     variant="outline"
                                     className="gap-1.5 font-normal text-primary cursor-pointer hover:text-primary/80 transition-colors border-primary/30"
@@ -2294,8 +2303,8 @@ export function ServerDetailPage() {
                         {server.framework==="Velocity" && <TabsTrigger value="network">Network</TabsTrigger>}
                         <TabsTrigger value="files" onClick={() => handleLoadFiles(currentPath)}>Files</TabsTrigger>
                         <TabsTrigger value="settings" onClick={loadBackups}>Settings</TabsTrigger>
-                        {server.framework !== "Velocity" && <><TabsTrigger value="properties" onClick={() => { handleLoadProperties(); handleLoadWhitelist(); handleLoadBanlist(); }}>Properties</TabsTrigger>
-                        <TabsTrigger value="analytics">Analytics</TabsTrigger></>}
+                        <TabsTrigger value="properties" onClick={() => { if(server.framework!=="Velocity"){handleLoadProperties(); handleLoadWhitelist(); handleLoadBanlist();} }}>Properties</TabsTrigger>
+                        {server.framework !== "Velocity" && <TabsTrigger value="analytics">Analytics</TabsTrigger>}
                     </TabsList>
                 </div>
 
@@ -2351,7 +2360,7 @@ export function ServerDetailPage() {
 
                 {/* Properties Tab */}
                 <TabsContent value="properties" className="mt-0 px-8 pt-6">
-                    <Card>
+                    {server.framework==="Velocity" ? <VelocityPropertiesTab key={server.id} server={storeServer??server} onSaved={handleLoadProperties} /> : <Card>
                         <CardHeader className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
                             <div>
                                 <CardTitle>Server Properties</CardTitle>
@@ -2442,7 +2451,7 @@ export function ServerDetailPage() {
                                 </div>
                             )}
                         </CardContent>
-                    </Card>
+                    </Card>}
                 </TabsContent>
 
                 {/* Players Tab */}

@@ -6,7 +6,7 @@ import type {VelocityProperty,VelocityPropertyEdit,VelocityPropertiesResult} fro
 import {assertRegularServerFile,resolveSafeServerPath} from "./safety";
 import {readVelocityConnection,parseVelocityConnection} from "./velocity-config";
 import {assertNoPendingRestore} from "./restore-guard";
-import {assertNetworkTransactionClear,isNetworkMember} from "./velocity-network";
+import {assertNetworkTransactionClear,isNetworkMember,reserveNetworkMutation} from "./velocity-network";
 
 type Entry=VelocityProperty & {start:number;end:number;prefix:string;suffix:string};
 const MAX=128*1024;
@@ -125,6 +125,8 @@ export async function getVelocityProperties(server:ServerRecord):Promise<Velocit
   }catch(e){return {success:false,error:e instanceof Error?e.message:String(e)};}
 }
 export async function saveVelocityProperties(server:ServerRecord,records:ServerRecord[],revision:string,edits:VelocityPropertyEdit[]):Promise<VelocityPropertiesResult>{
+  const release=reserveNetworkMutation();
+  if(!release)return {success:false,error:"Another network operation is in progress"};
   try{
     if(server.framework!=="Velocity")throw new Error("Not a Velocity proxy");
     await assertNetworkTransactionClear();await assertNoPendingRestore(server.serverPath);
@@ -164,5 +166,5 @@ export async function saveVelocityProperties(server:ServerRecord,records:ServerR
       }finally{await fs.rm(temp,{force:true}).catch(()=>{});}
     }
     return {success:true,revision:hash(updated),properties:listVelocityProperties(updated,linked)};
-  }catch(e){return {success:false,error:e instanceof Error?e.message:String(e)};}
+  }catch(e){return {success:false,error:e instanceof Error?e.message:String(e)};}finally{release();}
 }

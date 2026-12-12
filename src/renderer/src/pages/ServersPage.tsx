@@ -259,7 +259,7 @@ export function ServersPage() {
             setShowCreateForm(false)
             setProxyId("none")
             setCreationWarning(result.warning ?? null)
-            flashSuccess(`Server "${result.server.name}" was created.`)
+            flashSuccess(result.server.proxyLink ? `Server "${result.server.name}" created and linked to ${proxies.find(p=>p.id===result.server?.proxyLink?.proxyId)?.name??"Velocity"}.` : `Server "${result.server.name}" was created.`)
         } else {
             setCreationError(result.error || "Unknown error occurred")
         }
@@ -671,7 +671,7 @@ export function ServersPage() {
                             >
                                 <span className={`status-dot ${STATUS_DOT[server.status]}`} />
                                 <div className="min-w-0 flex-1">
-                                    <p className="flex items-center gap-1.5 text-[13.5px] font-medium text-foreground"><span className="truncate">{server.name}</span>{server.proxyLink && <Link2 className="h-3.5 w-3.5 shrink-0 text-primary" aria-label="Linked to Velocity"><title>{`Connected to ${proxies.find(p=>p.id===server.proxyLink?.proxyId)?.name??"Velocity"}`}</title></Link2>}</p>
+                                    <p className="flex items-center gap-1.5 text-[13.5px] font-medium text-foreground"><span className="truncate">{server.name}</span>{server.proxyLink && <Link2 className="h-3.5 w-3.5 shrink-0 text-primary" aria-label="Linked to Velocity"><title>{`Linked to ${proxies.find(p=>p.id===server.proxyLink?.proxyId)?.name??"Velocity"}`}</title></Link2>}</p>
                                     <p className="mt-0.5 text-[12px] text-muted-foreground">
                                         {server.framework} {server.version}{server.framework === "Fabric" && server.fabricLoaderVersion ? " · Loader " + server.fabricLoaderVersion : ""} · {formatRam(server.ramMB)}
                                     </p>

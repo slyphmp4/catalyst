@@ -115,6 +115,8 @@ try {
       ipcRenderer.on("serverStatus", listener);
       return () => ipcRenderer.removeListener("serverStatus", listener);
     },
+    getVelocityProperties: (id:string) => ipcRenderer.invoke("getVelocityProperties",id),
+    saveVelocityProperties: (id:string,revision:string,edits:import("../shared/velocity-properties").VelocityPropertyEdit[]) => ipcRenderer.invoke("saveVelocityProperties",id,revision,edits),
     getServerProperties: (id: string) =>
       ipcRenderer.invoke("getServerProperties", id),
     saveServerProperties: (id: string, properties: ServerProperty[]) =>

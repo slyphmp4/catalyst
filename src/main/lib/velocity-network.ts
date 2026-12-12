@@ -224,9 +224,14 @@ async function commit(file:string,changes:Change[]){
 }
 
 let mutating=false;
-export async function changeVelocityNetwork(records:ServerRecord[],proxyId:string,action:NetworkAction,busy:(id:string)=>boolean,file=registry()):Promise<NetworkResult>{
-  if(mutating)return {success:false,error:"Another network operation is in progress"};
+export function reserveNetworkMutation(): (()=>void)|null {
+  if(mutating)return null;
   mutating=true;
+  return ()=>{mutating=false;};
+}
+export async function changeVelocityNetwork(records:ServerRecord[],proxyId:string,action:NetworkAction,busy:(id:string)=>boolean,file=registry()):Promise<NetworkResult>{
+  const releaseMutation=reserveNetworkMutation();
+  if(!releaseMutation)return {success:false,error:"Another network operation is in progress"};
   const releases:(()=>void)[]=[];
   try{
     if(!validId(proxyId)||!validId(action?.backendId)||!["attach","detach","primary"].includes(action?.type))throw new Error("Invalid network request");
@@ -286,7 +291,7 @@ export async function changeVelocityNetwork(records:ServerRecord[],proxyId:strin
     await commit(file,changes);
     return {success:true};
   }catch(e){return {success:false,error:e instanceof Error?e.message:String(e)};}
-  finally{for(const r of releases.reverse())r();mutating=false;}
+  finally{for(const r of releases.reverse())r();releaseMutation();}
 }
 
 /** Fail closed if a backup, manual edit or missing proxy invalidates forwarding.

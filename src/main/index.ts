@@ -1,5 +1,7 @@
 import { changeVelocityNetwork, isNetworkMember, assertNetworkTransactionClear } from "./lib/velocity-network";
 import type { NetworkAction } from "@shared/velocity-network";
+import type { VelocityPropertyEdit } from "@shared/velocity-properties";
+import { getVelocityProperties, saveVelocityProperties } from "./lib/velocity-properties";
 import { acquireServerLifecycleLock } from "./lib/server-lifecycle-lock";
 import { assertNoPendingRestore } from "./lib/restore-guard";
 import { app, shell, BrowserWindow, ipcMain, dialog, type IpcMainInvokeEvent, type IpcMainEvent, type WebContents } from "electron";
@@ -466,6 +468,21 @@ app.whenReady().then(() => {
     return { success: true };
   });
 
+  handleTrusted("getVelocityProperties", async (_event, id:string) => {
+    const server=await getServer(id);
+    return server ? getVelocityProperties(server) : {success:false,error:"Proxy not found"};
+  });
+  handleTrusted("saveVelocityProperties", async (_event,id:string,revision:string,edits:VelocityPropertyEdit[]) => {
+    const release=acquireServerLifecycleLock(id);
+    if(!release)return {success:false,error:"Another server operation is in progress"};
+    try{
+      const server=await getServer(id);
+      if(!server||server.framework!=="Velocity")return {success:false,error:"Proxy not found"};
+      if(isRunning(id)||isBackupInProgress(id)||!["Offline","Idle"].includes(server.status))return {success:false,error:"Stop Velocity before changing its configuration"};
+      return await saveVelocityProperties(server,await getServers(),revision,edits);
+    }catch(error){return {success:false,error:error instanceof Error?error.message:String(error)};}
+    finally{release();}
+  });
   handleTrusted("getServerProperties", async (_event, id: string) => {
     const server = await getServer(id);
     if (!server) return [];

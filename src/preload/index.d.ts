@@ -104,6 +104,8 @@ declare global {
       sendCommand: SendCommandFn;
       onConsoleOutput: OnConsoleOutputFn;
       onServerStatus: OnServerStatusFn;
+      getVelocityProperties: (id:string)=>Promise<import("../shared/velocity-properties").VelocityPropertiesResult>;
+      saveVelocityProperties: (id:string,revision:string,edits:import("../shared/velocity-properties").VelocityPropertyEdit[])=>Promise<import("../shared/velocity-properties").VelocityPropertiesResult>;
       getServerProperties: GetServerPropertiesFn;
       saveServerProperties: SaveServerPropertiesFn;
       getWhitelist: GetWhitelistFn;
