@@ -51,8 +51,8 @@ async function assertNoJournal(file:string){
   if(await readOptional(journal(file))!==null)throw new Error("Unfinished proxy network transaction. Keep the recovery file: "+journal(file));
 }
 export async function assertNetworkTransactionClear(){await assertNoJournal(registry());}
-export async function decorateNetworkRecords(records:ServerRecord[]):Promise<ServerRecord[]>{
-  const state=await load();
+export async function decorateNetworkRecords(records:ServerRecord[],file=registry()):Promise<ServerRecord[]>{
+  const state=await load(file);
   const links=new Map<string,ProxyLink>();
   for(const n of state.networks)for(const [i,b] of n.backends.entries())links.set(b.id,{proxyId:n.proxyId,alias:b.alias,port:b.port,primary:i===0});
   return records.map(s=>({...s,proxyLink:links.get(s.id)}));
@@ -63,7 +63,15 @@ export async function isNetworkMember(id:string):Promise<boolean>{
 }
 
 function property(text:string,key:string):string|null{
-  const lines=text.split(/\r?\n/).filter(l=>new RegExp("^\\s*"+key+"\\s*[=:]").test(l));
+  const all=text.split(/\r?\n/);
+  const pattern=new RegExp("^\\s*"+key+"(?:\\s*[=:]|\\s+|$)");
+  for(const line of all){
+    if(!line.trim()||/^\s*[#!]/.test(line))continue;
+    const rawKey=line.trimStart().split(/(?<!\\)[\s=:]/)[0];
+    if(rawKey.includes("\\")||/\\$/.test(line))throw new Error("Unsupported escaped/continued Java properties; normalize before linking");
+    if(pattern.test(line)&&!new RegExp("^\\s*"+key+"\\s*[=:]").test(line))throw new Error("Unsupported property syntax: "+key);
+  }
+  const lines=all.filter(l=>new RegExp("^\\s*"+key+"\\s*[=:]").test(l));
   if(lines.length>1)throw new Error("Duplicate property: "+key);
   return lines[0]?.replace(/^[^=:]+[=:]\s*/,"").trim()??null;
 }
@@ -83,7 +91,10 @@ function yamlField(text:string,keys:string[],value?:string|null):{text:string;va
     const name=keys[i];
     const re=new RegExp("^"+" ".repeat(indent)+name+":(?:\\s*(.*))?$");
     const hits:number[]=[];
-    for(let j=start;j<end;j++)if(re.test(lines[j]))hits.push(j);
+    for(let j=start;j<end;j++){
+      if(re.test(lines[j]))hits.push(j);
+      if(new RegExp("^"+" ".repeat(indent)+"(?:[\"\']"+name+"[\"\']|<<)\\s*:").test(lines[j]))throw new Error("Unsupported quoted/merged YAML key: "+name);
+    }
     if(hits.length>1)throw new Error("Duplicate YAML key: "+keys.join("."));
     const at=hits[0];
     const leaf=i===keys.length-1;
@@ -180,7 +191,7 @@ async function choosePort(servers:ServerRecord[],state:State):Promise<number>{
 function aliasFor(server:ServerRecord,existing:Backend[]){
   const base=server.name.toLowerCase().replace(/[^a-z0-9_-]+/g,"-").replace(/^-+|-+$/g,"").slice(0,32)||"server";
   let alias=base;let suffix=2;
-  while(existing.some(b=>b.alias===alias))alias=base+"-"+suffix++;
+  while(alias==="try"||alias==="all"||existing.some(b=>b.alias===alias))alias=base+"-"+suffix++;
   return alias;
 }
 async function writeAtomic(file:string,text:string|null){
@@ -259,6 +270,7 @@ export async function changeVelocityNetwork(records:ServerRecord[],proxyId:strin
       }else{
         if(!existing)throw new Error("Server is not linked to this proxy");
         if(props===null||paper===null)throw new Error("Managed backend config missing; restore it before detaching");
+        if(property(props,"server-ip")!=="127.0.0.1"||property(props,"server-port")!==String(existing.port)||property(props,"online-mode")!=="false"||yamlField(paper,velocityPath("enabled")).value!=="true")throw new Error("Managed backend settings changed; restore them before detaching");
         const updated=unlinkPaperForwarding(props,paper,existing.original);
         network.backends=previous.filter(b=>b.id!==backend.id);
         changes.push({file:propFile,before:props,after:updated.properties},{file:paperFile,before:paper,after:updated.paper});
@@ -288,7 +300,7 @@ export async function validateNetworkStart(server:ServerRecord,records:ServerRec
   if(!proxy)throw new Error("Linked Velocity proxy is missing");
   const config=await readOptional(resolveSafeServerPath(proxy.serverPath,"velocity.toml"));
   const secret=(await readOptional(resolveSafeServerPath(proxy.serverPath,"forwarding.secret")))?.trim();
-  if(!config||!secret||!proxySettings(config))throw new Error("Managed proxy configuration or authentication is invalid");
+  if(!config||!secret||!(/^[a-f0-9]{64}$/.test(secret))||!proxySettings(config))throw new Error("Managed proxy configuration or authentication is invalid");
   rewriteVelocityRoutes(config,network.backends,network.backends);
   for(const link of network.backends){
     const backend=records.find(s=>s.id===link.id);

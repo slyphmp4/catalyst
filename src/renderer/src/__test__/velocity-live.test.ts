@@ -4,6 +4,10 @@ import fs from "fs/promises";
 import os from "os";
 import path from "path";
 import { spawn, type ChildProcess } from "child_process";
+import crypto from "crypto";
+import { changeVelocityNetwork, decorateNetworkRecords,validateNetworkStart } from "../../../main/lib/velocity-network";
+import type {ServerRecord} from "@shared/types";
+import { isMinecraftReadyLine } from "../../../main/lib/startup-policy";
 import net from "net";
 vi.mock("electron",()=>({app:{getPath:()=>"unused-electron-profile"}}));
 import { installManagedJavaRuntime } from "../../../main/lib/java-manager";
@@ -86,6 +90,73 @@ test.skipIf(!live)("real official Velocity artifact, local startup, glist, shutd
   console.log("Verified actual Velocity plugin download, descriptor and removal");
  } finally {
   if(child&&!exited) {child.kill("SIGKILL");await until(()=>exited,10000,()=>output).catch(()=>{});}
+  await fs.rm(temp,{recursive:true,force:true});
+ }
+},900000);
+
+test.skipIf(!live)("real Paper and Velocity boot with Catalyst-managed secure routing",async()=>{
+ const temp=await fs.mkdtemp(path.join(os.tmpdir(),"catalyst-network-live-"));
+ const processes:Array<{child:ChildProcess;closed:boolean;output:string;code:number|null}>=[];
+ const start=(java:string,args:string[],cwd:string)=>{
+  const child=spawn(java,args,{cwd,stdio:["pipe","pipe","pipe"],windowsHide:true});
+  const state={child,closed:false,output:"",code:null as number|null};
+  child.stdout?.on("data",b=>{state.output+=String(b)});
+  child.stderr?.on("data",b=>{state.output+=String(b)});
+  child.on("error",e=>{state.output+=e.message});
+  child.once("close",c=>{state.closed=true;state.code=c});
+  processes.push(state);return state;
+ };
+ try{
+  const catalog=await listServerVersions("Velocity"),version=catalog.versions.find(v=>!v.endsWith("-SNAPSHOT"));
+  if(!version)throw new Error("No stable Velocity release");
+  const mk=(id:string,framework:string,ver:string):ServerRecord=>({id,name:id,framework,version:ver,ramMB:1024,status:"Offline",players:"0/20",createdAt:"2026-01-01",serverPath:path.join(temp,id)});
+  const proxy=mk("proxy","Velocity",version),backend=mk("lobby","Paper","1.21.1"),records=[proxy,backend],registry=path.join(temp,"network.json");
+  await fs.mkdir(proxy.serverPath);await fs.mkdir(backend.serverPath);
+  const artifact=await resolveVelocityDownload(version),jar=path.join(proxy.serverPath,"velocity.jar");
+  await downloadVelocityArtifact(artifact,jar);
+  const port=await selectVelocityPort(new Set());
+  await initializeVelocityConfig(proxy.serverPath,jar,port);
+  // A fixed modern Paper release exercises the same pre-first-boot path as Create Server.
+  const res=await fetch("https://fill.papermc.io/v3/projects/paper/versions/1.21.1/builds",{headers:{"User-Agent":"Catalyst (https://github.com/slyphmp4/catalyst)"},signal:AbortSignal.timeout(30000)});
+  expect(res.ok).toBe(true);
+  const builds=await res.json() as Array<{id:number;channel:string;downloads:{"server:default"?:{url:string;checksums:{sha256:string}}}}>;
+  const download=builds.filter(b=>b.channel==="STABLE"||b.channel==="RECOMMENDED").sort((a,b)=>b.id-a.id).find(b=>b.downloads["server:default"])?.downloads["server:default"];
+  if(!download)throw new Error("No stable Paper fixture");
+  const response=await fetch(download.url,{redirect:"error",signal:AbortSignal.timeout(120000)});
+  expect(response.ok).toBe(true);
+  const bytes=Buffer.from(await response.arrayBuffer());
+  expect(crypto.createHash("sha256").update(bytes).digest("hex")).toBe(download.checksums.sha256);
+  await fs.writeFile(path.join(backend.serverPath,"server.jar"),bytes);
+  await fs.writeFile(path.join(backend.serverPath,"eula.txt"),"eula=true\n");
+  await fs.writeFile(path.join(backend.serverPath,"server.properties"),"online-mode=true\nserver-port=25565\nview-distance=3\nsimulation-distance=3\nlevel-type=minecraft:flat\n");
+  const linked=await changeVelocityNetwork(records,proxy.id,{type:"attach",backendId:backend.id},()=>false,registry);
+  expect(linked.success,linked.error).toBe(true);
+  const link=(await decorateNetworkRecords(records,registry)).find(s=>s.id===backend.id)?.proxyLink;
+  expect(link?.primary).toBe(true);
+  const runtime=path.join(temp,"runtimes");
+  const java21=await installManagedJavaRuntime(21,runtime,()=>{});
+  const game=start(java21,["-Xms512M","-Xmx1536M","-jar","server.jar","nogui"],backend.serverPath);
+  await until(()=>game.output.split(/\r?\n/).some(isMinecraftReadyLine)||game.closed,240000,()=>game.output);
+  expect(game.closed,game.output).toBe(false);
+  expect(await canConnect(link!.port)).toBe(true);
+  // Check again after Paper has migrated/populated its actual config files.
+  await validateNetworkStart(backend,records,registry);
+  const proxyJava=velocityJavaMajor(version)===21?java21:await installManagedJavaRuntime(velocityJavaMajor(version),runtime,()=>{});
+  const velocity=start(proxyJava,velocityJavaArgs(1024,"velocity.jar"),proxy.serverPath);
+  await until(()=>velocity.output.split(/\r?\n/).some(isVelocityListeningLine)&&velocity.output.split(/\r?\n/).some(isVelocityReadyLine)||velocity.closed,120000,()=>velocity.output);
+  expect(velocity.closed,velocity.output).toBe(false);
+  expect(await canConnect(port)).toBe(true);
+  expect(await fs.readFile(path.join(proxy.serverPath,"velocity.toml"),"utf8")).toContain('try = ["lobby"]');
+  velocity.child.stdin?.write("shutdown\n");await until(()=>velocity.closed,20000,()=>velocity.output);
+  expect(velocity.code,velocity.output).toBe(0);
+  game.child.stdin?.write("stop\n");await until(()=>game.closed,60000,()=>game.output);
+  expect(game.code,game.output).toBe(0);
+  const detached=await changeVelocityNetwork(records,proxy.id,{type:"detach",backendId:backend.id},()=>false,registry);
+  expect(detached.success,detached.error).toBe(true);
+  expect(await fs.readFile(path.join(backend.serverPath,"server.properties"),"utf8")).toContain("online-mode=true");
+  console.log("Verified real Paper startup with managed forwarding, Velocity routing and safe detachment; no authenticated client login attempted");
+ }finally{
+  for(const p of processes.reverse())if(!p.closed){p.child.kill("SIGKILL");await until(()=>p.closed,10000,()=>p.output).catch(()=>{})}
   await fs.rm(temp,{recursive:true,force:true});
  }
 },900000);

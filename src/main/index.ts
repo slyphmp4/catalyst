@@ -473,6 +473,10 @@ app.whenReady().then(() => {
   });
 
   handleTrusted("saveServerProperties", async (_event, id: string, properties: ServerProperty[]) => {
+    const release=acquireServerLifecycleLock(id);
+    if(!release)return {success:false,error:"Another server operation is in progress"};
+    try {
+    await assertNetworkTransactionClear();
     const server = await getServer(id);
     if (!server) return { success: false, error: "Server not found" };
     if (server.framework === "Velocity") return { success: false, error: "Edit velocity.toml instead of server.properties" };
@@ -489,6 +493,7 @@ app.whenReady().then(() => {
       }
     }
     return result;
+    }catch(error){return {success:false,error:error instanceof Error?error.message:String(error)};}finally{release();}
   });
 
   handleTrusted("getWhitelist", async (_event, id: string) => {

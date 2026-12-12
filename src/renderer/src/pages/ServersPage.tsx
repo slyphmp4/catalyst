@@ -172,6 +172,7 @@ export function ServersPage() {
     }, [framework, version, showCreateForm, loaderRetry])
     const handleFrameworkChange = (nextFramework: string) => {
         setFramework(nextFramework)
+        if(nextFramework==="Velocity"||!["Paper","Purpur"].includes(nextFramework))setProxyId("none")
         setLoaderChoice(null)
         setLoaderCatalog(null)
         setVersion("")
@@ -193,6 +194,8 @@ export function ServersPage() {
         })()
         return () => { cancelled = true }
     }, [framework, showCreateForm, catalogRetry])
+    const selectedProxy = proxies.find(p=>p.id===proxyId)
+    const proxySelectionValid = proxyId==="none" || !canAutoLinkBackend(framework,version) || !!selectedProxy && (selectedProxy.status==="Offline"||selectedProxy.status==="Idle")
     const effectiveRamMB = framework === "Velocity" ? recommendVelocityHeapMB() : ramOption === "custom"
         ? parseInt(customRamMB, 10) || 0
         : parseInt(ramOption, 10)
@@ -220,7 +223,7 @@ export function ServersPage() {
 
     const handleCreateServer = async () => {
         if (!newServerName.trim()) return
-        if (effectiveRamMB < 512 || loadingVersions || !version || !loaderReady) return
+        if (effectiveRamMB < 512 || loadingVersions || !version || !loaderReady || !proxySelectionValid) return
 
         setIsCreating(true)
         isCreatingRef.current = true
@@ -566,6 +569,7 @@ export function ServersPage() {
                                         <SelectTrigger><SelectValue placeholder="Choose a proxy" /></SelectTrigger>
                                         <SelectContent><SelectItem value="none">Standalone server</SelectItem>{proxies.map(p=><SelectItem key={p.id} value={p.id} disabled={p.status!=="Offline"&&p.status!=="Idle"}>{p.name} · {p.status}</SelectItem>)}</SelectContent>
                                     </Select>
+                                    {!proxySelectionValid&&<p className="text-xs text-destructive">Stop the selected proxy or choose Standalone server.</p>}
                                     <p className="text-xs text-muted-foreground">{canAutoLinkBackend(framework,version)?"Catalyst will assign a local port and configure secure forwarding. The proxy must be stopped.":"This platform/version needs a dedicated forwarding adapter. Automatic linking is not supported yet."}</p>
                                 </div>}
                                 {(framework === "Paper" || framework === "Purpur") && (
@@ -619,7 +623,7 @@ export function ServersPage() {
                                 <div className="flex gap-3">
                                     <Button
                                         onClick={handleCreateServer}
-                                        disabled={isCreating || loadingVersions || !version || !loaderReady || !newServerName.trim() || effectiveRamMB < 512}
+                                        disabled={isCreating || loadingVersions || !version || !loaderReady || !newServerName.trim() || effectiveRamMB < 512 || !proxySelectionValid}
                                     >
                                         {isCreating ? <Spinner className="mr-1" /> : <Plus className="h-4 w-4" />}
                                         {isCreating ? "Creating server..." : "Create server"}
