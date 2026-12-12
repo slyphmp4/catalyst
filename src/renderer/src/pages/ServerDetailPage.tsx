@@ -1336,8 +1336,9 @@ export function ServerDetailPage() {
         }
         if ((storeServer??server).proxyLink) { await doStartServer(false); return }
         // Check if ngrok is enabled globally (not just per-server setting)
-        const ngrokEnabled = await window.context.isNgrokEnabled()
-        const hasToken = await window.context.isNgrokAuthtokenConfigured()
+        const [ngrokEnabled, hasToken] = await Promise.all([
+            window.context.isNgrokEnabled(), window.context.isNgrokAuthtokenConfigured(),
+        ])
         
         // Auto-start ngrok if enabled globally and has token
         if (ngrokEnabled && hasToken) {
@@ -1385,8 +1386,9 @@ export function ServerDetailPage() {
             if ((storeServer??server)?.proxyLink) { await doStartServer(false); return }
             
             // Check if ngrok is enabled globally and if we have a saved token
-            const ngrokEnabled = await window.context.isNgrokEnabled()
-            const hasToken = await window.context.isNgrokAuthtokenConfigured()
+            const [ngrokEnabled, hasToken] = await Promise.all([
+                window.context.isNgrokEnabled(), window.context.isNgrokAuthtokenConfigured(),
+            ])
             
             if (ngrokEnabled && hasToken) {
                 // We have a saved token, use it directly and start server with ngrok

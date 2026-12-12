@@ -71,3 +71,13 @@ test("retains a failed or timed-out tunnel until close and allows another stop a
   child.emit("close");
   expect(hasNgrokTunnel("a")).toBe(false);
 });
+
+test("reads a JSON endpoint event and does not report an invalid TCP port", async () => {
+  const started = startTrackedTunnel("a", 25565, async () => child.launch);
+  await vi.advanceTimersByTimeAsync(0);
+  child.stdout.write('{"url":"tcp://example.invalid:99999"}\n');
+  child.stdout.write('{"url": "tcp://example.invalid:1234"}\n');
+  expect(await started).toEqual({ success: true, publicUrl: "example.invalid:1234" });
+  child.emit("close");
+  expect(getTunnelUrl("a")).toBeUndefined();
+});

@@ -316,14 +316,15 @@ export async function validateNetworkStart(server:ServerRecord,records:ServerRec
   const state=await load(file);
   const network=state.networks.find(n=>n.proxyId===server.id||n.backends.some(b=>b.id===server.id));
   if(!network)return;
-  const proxy=records.find(s=>s.id===network.proxyId&&s.framework==="Velocity");
-  if(!proxy)throw new Error("Linked Velocity proxy is missing");
+  const recordsById = new Map(records.map(record => [record.id, record]));
+  const proxy = recordsById.get(network.proxyId);
+  if (proxy?.framework !== "Velocity") throw new Error("Linked Velocity proxy is missing");
   const config=await readOptional(resolveSafeServerPath(proxy.serverPath,"velocity.toml"));
   const secret=(await readOptional(resolveSafeServerPath(proxy.serverPath,"forwarding.secret")))?.trim();
   if(!config||!secret||!(/^[a-f0-9]{64}$/.test(secret))||!proxySettings(config))throw new Error("Managed proxy configuration or authentication is invalid");
   rewriteVelocityRoutes(config,network.backends,network.backends);
   for(const link of network.backends){
-    const backend=records.find(s=>s.id===link.id);
+    const backend = recordsById.get(link.id);
     if(!backend)throw new Error("Linked backend is missing");
     if (hasNgrokTunnel(link.id) || isNgrokPortReserved(link.port)) {
       throw new Error("An ngrok tunnel targets " + backend.name + ". Stop it before starting the network.");

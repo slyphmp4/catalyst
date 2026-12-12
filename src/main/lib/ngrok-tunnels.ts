@@ -8,6 +8,7 @@ type Tunnel = {
   publicUrl?: string;
   stopping?: Promise<StopResult>;
   cancelled?: boolean;
+  cancelStartup?: () => void;
 };
 
 // A reservation covers setup, URL discovery and shutdown, including failed kills.
@@ -29,6 +30,7 @@ export async function stopNgrokTunnel(id: string): Promise<StopResult> {
   if (!tunnel) return { success: true };
   if (tunnel.stopping) return tunnel.stopping;
   tunnel.cancelled = true;
+  tunnel.cancelStartup?.();
   const child = tunnel.child;
   if (!child) {
     // The setup continuation checks identity before spawning.
@@ -87,37 +89,38 @@ export async function startTrackedTunnel(
     if (!current()) return { success: false, error: "Tunnel startup cancelled" };
     const child = launch();
     tunnel.child = child;
-    let failed = false;
-    child.on("error", () => { failed = true; });
+    child.on("error", () => tunnel.cancelStartup?.());
     child.once("close", () => {
       if (!current()) return;
       tunnels.delete(id);
+      tunnel.cancelStartup?.();
       if (tunnel.publicUrl) onClosed?.();
     });
-    // Drain both streams. Only accept the address announced by this process.
+    // Listen only to our child. A shared agent API can return another server's URL.
     child.stderr?.resume();
-    let output = "";
-    let address: string | undefined;
-    const read = (data: Buffer) => {
-      output = (output + data.toString()).slice(-8192);
-      const lines = output.split(/\r?\n/);
-      output = lines.pop() ?? "";
-      for (const line of lines) {
-        const match = /(?:\burl=|Tunnel established at )"?tcp:\/\/([a-z0-9.-]+:\d{1,5})(?=["\s]|$)/i.exec(line);
-        if (match) address = match[1];
-      }
-    };
-    child.stdout?.on("data", read);
-    try {
-      for (let i = 0; i < 50 && current() && !tunnel.cancelled && !failed && !address; i++) {
-        await new Promise(resolve => setTimeout(resolve, 200));
-      }
-    } finally {
-      child.stdout?.off("data", read);
-      child.stdout?.resume();
-    }
+    const address = await new Promise<string | undefined>(resolve => {
+      let output = "";
+      const finish = (url?: string) => {
+        clearTimeout(timer);
+        child.stdout?.off("data", read);
+        child.stdout?.resume();
+        tunnel.cancelStartup = undefined;
+        resolve(url);
+      };
+      const read = (data: Buffer) => {
+        const lines = (output + data.toString()).split(/\r?\n/);
+        output = (lines.pop() ?? "").slice(-8192);
+        for (const line of lines) {
+          const match = /(?:\burl=|"url"\s*:\s*|Tunnel established at )"?tcp:\/\/([a-z0-9.-]+:([0-9]{1,5}))(?=["\s]|$)/i.exec(line);
+          if (match && Number(match[2]) > 0 && Number(match[2]) <= 65535) return finish(match[1]);
+        }
+      };
+      const timer = setTimeout(() => finish(), 10000);
+      tunnel.cancelStartup = () => finish();
+      child.stdout?.on("data", read);
+    });
     if (!current() || tunnel.cancelled) return { success: false, error: "ngrok stopped during startup." };
-    if (failed || !address) {
+    if (!address) {
       const stopped = await stopNgrokTunnel(id);
       return { success: false, error: stopped.error ?? "ngrok did not report a TCP address. Check authentication and retry." };
     }

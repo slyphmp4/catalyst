@@ -686,8 +686,7 @@ export async function restartServer(
   }
 
   // Check if ngrok is enabled globally and start tunnel if so
-  const ngrokEnabled = await isNgrokEnabled();
-  const hasToken = await isAuthtokenConfigured();
+  const [ngrokEnabled, hasToken] = await Promise.all([isNgrokEnabled(), isAuthtokenConfigured()]);
   
   if (ngrokEnabled && hasToken) {
     const server = await getServer(serverId);
