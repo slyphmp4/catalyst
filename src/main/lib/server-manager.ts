@@ -1,5 +1,6 @@
 import { acquireServerLifecycleLock, withServerLifecycleLock } from "./server-lifecycle-lock";
 import { assertNoPendingRestore } from "./restore-guard";
+import { fabricLoaderService } from "./fabric-loader-service";
 import { app, BrowserWindow, dialog } from "electron";
 import os from "os";
 import path from "path";
@@ -200,7 +201,6 @@ const PAPER_API_BASE = "https://fill.papermc.io/v3/projects/paper";
 const PAPER_USER_AGENT = "Catalyst/1.2.0 (Minecraft server manager; https://github.com)";
 const PURPUR_API_BASE = "https://api.purpurmc.org/v2/purpur";
 const VANILLA_MANIFEST_URL = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
-const FABRIC_META_URL = "https://meta.fabricmc.net/v2";
 
 type FrameworkDownloadResult = {
   url: string;
@@ -300,41 +300,10 @@ async function getVanillaDownloadUrl(version: string): Promise<FrameworkDownload
   };
 }
 
-async function getFabricDownloadUrl(version: string): Promise<FrameworkDownloadResult> {
-  // Resolve a stable loader for the selected Minecraft release, not the global list.
-  const loaderRes = await fetch(`${FABRIC_META_URL}/versions/loader/${encodeURIComponent(version)}`, { signal: AbortSignal.timeout(10000), redirect: "error" });
-  if (!loaderRes.ok) {
-    throw new Error(`Failed to fetch Fabric loader versions: ${loaderRes.status}`);
-  }
-  const loaders = (await loaderRes.json()) as Array<{ loader: { version: string; stable: boolean } }>;
-  const stableLoader = loaders.find((entry) => entry.loader?.stable === true && /^\d+(?:\.\d+){1,3}$/.test(entry.loader.version))?.loader;
-  if (!stableLoader) {
-    throw new Error("No stable Fabric loader found");
-  }
-
-  // Get the latest installer version
-  const installerRes = await fetch(`${FABRIC_META_URL}/versions/installer`, { signal: AbortSignal.timeout(10000), redirect: "error" });
-  if (!installerRes.ok) {
-    throw new Error(`Failed to fetch Fabric installer versions: ${installerRes.status}`);
-  }
-  const installers = (await installerRes.json()) as Array<{ version: string; stable: boolean }>;
-  const stableInstaller = installers.find((i) => i.stable === true && /^\d+(?:\.\d+){1,3}$/.test(i.version));
-  if (!stableInstaller) {
-    throw new Error("No stable Fabric installer found");
-  }
-
-  // Use the server launcher endpoint which is a single downloadable JAR
-  const url = `${FABRIC_META_URL}/versions/loader/${encodeURIComponent(version)}/${encodeURIComponent(stableLoader.version)}/${encodeURIComponent(stableInstaller.version)}/server/jar`;
-  return {
-    url,
-    filename: `fabric-server-mc.${version}-loader.${stableLoader.version}-launcher.${stableInstaller.version}.jar`,
-    jarFile: `fabric-server-mc.${version}-loader.${stableLoader.version}-launcher.${stableInstaller.version}.jar`,
-  };
-}
-
 async function resolveFrameworkDownload(
   framework: string,
-  version: string
+  version: string,
+  fabricLoaderSelection?: string
 ): Promise<FrameworkDownloadResult> {
   if (typeof version !== "string" || !/^\d{1,4}\.\d{1,4}(?:\.\d{1,4})?$/.test(version)) {
     throw new Error("Invalid Minecraft release version");
@@ -347,7 +316,7 @@ async function resolveFrameworkDownload(
     case "Vanilla":
       return getVanillaDownloadUrl(version);
     case "Fabric":
-      return getFabricDownloadUrl(version);
+      return fabricLoaderService.resolve(version, fabricLoaderSelection);
     default:
       throw new Error(`Unsupported framework: ${framework}`);
   }
@@ -774,7 +743,7 @@ export async function createServer(
 
     // 2. Resolve framework download URL
     sendProgress({ stage: "downloading", message: `Resolving ${params.framework} ${params.version} download...`, percent: 8 });
-    const downloadInfo = await resolveFrameworkDownload(params.framework, params.version);
+    const downloadInfo = await resolveFrameworkDownload(params.framework, params.version, params.fabricLoaderSelection);
 
     // 2.5: Ensure Java is installed now (so we don't wait at first boot)
     sendProgress({ stage: "setup-java", message: `Checking required Java version...`, percent: 12 });

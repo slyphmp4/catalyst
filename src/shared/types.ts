@@ -160,10 +160,16 @@ export type FileEntry = {
 
 export type ServerVersionCatalog = { versions: string[]; stale: boolean };
 
+// A concrete version is validated against the selected Minecraft release by the main process.
+export type FabricLoaderSelection = string;
+export type FabricVersionOption = { version: string; stable: boolean };
+export type FabricLoaderCatalog = { versions: FabricVersionOption[]; stale: boolean };
+
 export type CreateServerParams = {
   name: string;
   framework: string;
   version: string;
+  fabricLoaderSelection?: FabricLoaderSelection;
   ramMB: number;
   enableAnalytics?: boolean;
 };
