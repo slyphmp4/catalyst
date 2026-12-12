@@ -47,7 +47,8 @@ function readEntry(zip: ZipFile, entry: Entry): Promise<Readable> {
 }
 
 /** Stream and validate each ZIP entry into an empty staging directory, never into live server data. */
-export async function extractBackupArchive(archivePath: string, directory: string, reservedName = "backups"): Promise<void> {
+export async function extractBackupArchive(archivePath: string, directory: string, reservedName: string | null = "backups",
+  limits = { maxEntries: MAX_ENTRIES, maxEntryBytes: MAX_ENTRY_BYTES, maxTotalBytes: MAX_TOTAL_BYTES }): Promise<void> {
   const root = path.resolve(directory);
   const info = await fs.lstat(root);
   if (!info.isDirectory() || info.isSymbolicLink() || (await fs.readdir(root)).length) {
@@ -64,7 +65,7 @@ export async function extractBackupArchive(archivePath: string, directory: strin
   let total = 0;
   let files = 0;
   try {
-    if (!Number.isSafeInteger(zip.entryCount) || zip.entryCount > MAX_ENTRIES) throw new Error("Backup contains too many entries");
+    if (!Number.isSafeInteger(zip.entryCount) || zip.entryCount > limits.maxEntries) throw new Error("Backup contains too many entries");
     while (true) {
       if (failure) throw failure;
       const entry = await nextEntry(zip);
@@ -73,18 +74,18 @@ export async function extractBackupArchive(archivePath: string, directory: strin
       const isDirectory = name.endsWith("/");
       const parts = (isDirectory ? name.slice(0, -1) : name).split("/");
       if (!name || name.includes("\\") || path.posix.isAbsolute(name) || path.win32.isAbsolute(name) ||
-          parts[0]?.toLowerCase() === reservedName.toLowerCase()) throw new Error("Unsafe backup entry: " + name);
+          (reservedName !== null && parts[0]?.toLowerCase() === reservedName.toLowerCase())) throw new Error("Unsafe backup entry: " + name);
       for (const part of parts) sanitizeDownloadFileName(part);
       const unixType = (entry.externalFileAttributes >>> 16) & 0xf000;
       if ((unixType !== 0 && unixType !== (isDirectory ? 0x4000 : 0x8000)) || (entry.generalPurposeBitFlag & 1)) {
         throw new Error("Unsupported backup entry: " + name);
       }
       if (!Number.isSafeInteger(entry.uncompressedSize) || entry.uncompressedSize < 0 ||
-          entry.uncompressedSize > MAX_ENTRY_BYTES || (isDirectory && entry.uncompressedSize !== 0)) {
+          entry.uncompressedSize > limits.maxEntryBytes || (isDirectory && entry.uncompressedSize !== 0)) {
         throw new Error("Invalid backup entry size: " + name);
       }
       total += entry.uncompressedSize;
-      if (total > MAX_TOTAL_BYTES) throw new Error("Backup exceeds restore size limit");
+      if (total > limits.maxTotalBytes) throw new Error("Backup exceeds restore size limit");
 
       const key = parts.join("/").toLowerCase();
       if (seen.has(key)) throw new Error("Duplicate backup entry: " + name);
