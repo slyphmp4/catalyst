@@ -4,6 +4,7 @@ import { app, shell, BrowserWindow, ipcMain, dialog, type IpcMainInvokeEvent, ty
 import { pathToFileURL } from "url";
 import { isTrustedRendererUrl } from "./lib/renderer-trust";
 import { listServerVersions } from "./lib/server-version-catalog";
+import { fabricLoaderService } from "./lib/fabric-loader-service";
 import { join } from "path";
 import { electronApp, is } from "@electron-toolkit/utils";
 
@@ -379,6 +380,7 @@ app.whenReady().then(() => {
 
   // Server management IPC
   handleTrusted("listServerVersions", (_event, platform: string) => listServerVersions(platform));
+  handleTrusted("listFabricLoaders", (_event, version: string) => fabricLoaderService.list(version));
 
   handleTrusted("createServer", async (_event, params: CreateServerParams) => {
     const mainWindow = BrowserWindow.getAllWindows()[0];

@@ -89,6 +89,7 @@ declare global {
       onWindowStateChanged: OnWindowStateChangedFn;
       onResizeStep: OnResizeStepFn;
       listServerVersions: (platform: string) => Promise<import("@shared/types").ServerVersionCatalog>;
+      listFabricLoaders: (version: string) => Promise<import("@shared/types").FabricLoaderCatalog>;
       createServer: CreateServerFn;
       getServers: GetServersFn;
       getServer: GetServerFn;

@@ -128,6 +128,8 @@ export type ServerRecord = {
   serverPath: string;
   eulaAccepted?: boolean;
   jarFile?: string;
+  fabricLoaderVersion?: string;
+  fabricInstallerVersion?: string;
   javaPath?: string;
   priority?: ProcessPriority;
   backupConfig?: BackupConfig;

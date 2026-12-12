@@ -18,6 +18,16 @@ function record(value: unknown): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
+// Older Catalyst records and exports already encode the resolved versions in the launcher filename.
+export function fabricVersionsFromJar(game: string, jar: unknown): { fabricLoaderVersion: string; fabricInstallerVersion: string } | undefined {
+  if (typeof game !== "string" || !RELEASE.test(game) || typeof jar !== "string") return undefined;
+  const prefix = "fabric-server-mc." + game + "-loader.";
+  if (!jar.startsWith(prefix) || !jar.endsWith(".jar")) return undefined;
+  const parts = jar.slice(prefix.length, -4).split("-launcher.");
+  if (parts.length !== 2 || !validArtifact(parts[0]) || !validArtifact(parts[1])) return undefined;
+  return { fabricLoaderVersion: parts[0], fabricInstallerVersion: parts[1] };
+}
+
 export function parseFabricVersions(data: unknown, nested: boolean): FabricVersionOption[] {
   if (!Array.isArray(data) || data.length === 0 || data.length > 20000) {
     throw new Error("Invalid or empty Fabric metadata");

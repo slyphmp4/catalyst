@@ -2208,7 +2208,7 @@ export function ServerDetailPage() {
                             </Badge>
                             <Badge variant="outline" className="gap-1.5 font-normal text-muted-foreground">
                                 <Layers className="h-3 w-3" />
-                                {server.framework} {server.version}
+                                {server.framework} {server.framework === "Fabric" ? (server.fabricLoaderVersion || "Loader unknown") : server.version}
                             </Badge>
                             <Badge
                                 variant="outline"

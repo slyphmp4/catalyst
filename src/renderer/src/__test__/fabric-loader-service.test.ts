@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, test, vi } from "vitest";
-import { createFabricLoaderService, parseFabricVersions, selectFabricVersion } from "../../../main/lib/fabric-loader-service";
+import { createFabricLoaderService, fabricVersionsFromJar, parseFabricVersions, selectFabricVersion } from "../../../main/lib/fabric-loader-service";
 
 const loaders = [
   { loader: { version: "0.21.0-beta.1", stable: false } },
@@ -11,6 +11,12 @@ const installers = [{ version: "1.1.2", stable: true }];
 const json = (value: unknown) => new Response(JSON.stringify(value));
 
 describe("Fabric Loader metadata", () => {
+  test("recovers only recognized legacy launcher filenames for the matching game", () => {
+    expect(fabricVersionsFromJar("26.4", "fabric-server-mc.26.4-loader.0.19.5-launcher.1.1.2.jar")).toEqual({ fabricLoaderVersion: "0.19.5", fabricInstallerVersion: "1.1.2" });
+    expect(fabricVersionsFromJar("1.21.1", "fabric-server-mc.26.4-loader.0.19.5-launcher.1.1.2.jar")).toBeUndefined();
+    expect(fabricVersionsFromJar("26.4", "server.jar")).toBeUndefined();
+    expect(fabricVersionsFromJar("26.4", "fabric-server-mc.26.4-loader.0.19.5%bad-launcher.1.1.2.jar")).toBeUndefined();
+  });
   test("selects latest, stable, pinned and historical builds without silently substituting", () => {
     const versions = parseFabricVersions(loaders, true);
     expect(selectFabricVersion(versions, "latest")).toBe("0.21.0-beta.1");

@@ -1,6 +1,6 @@
 import { acquireServerLifecycleLock, withServerLifecycleLock } from "./server-lifecycle-lock";
 import { assertNoPendingRestore } from "./restore-guard";
-import { fabricLoaderService } from "./fabric-loader-service";
+import { fabricLoaderService, fabricVersionsFromJar } from "./fabric-loader-service";
 import { app, BrowserWindow, dialog } from "electron";
 import os from "os";
 import path from "path";
@@ -380,7 +380,13 @@ function validateServerRecords(records: unknown[]): ServerRecord[] {
   const valid: ServerRecord[] = [];
   for (const record of records) {
     if (isValidServerRecord(record)) {
-      valid.push(record);
+      // Infer only from a recognized launcher name; do not guess for custom/renamed jars.
+      if (record.framework === "Fabric") {
+        const versions = fabricVersionsFromJar(record.version, record.jarFile);
+        valid.push({ ...record, fabricLoaderVersion: versions?.fabricLoaderVersion, fabricInstallerVersion: versions?.fabricInstallerVersion });
+      } else {
+        valid.push(record);
+      }
     } else {
       console.warn('[ServerManager] Invalid server record found and skipped:', record);
     }
@@ -841,6 +847,7 @@ export async function createServer(
       serverPath: finalDir,
       eulaAccepted: false,
       jarFile: destFilename,
+      ...(params.framework === "Fabric" ? fabricVersionsFromJar(params.version, destFilename) : undefined),
       analyticsEnabled,
     };
 
@@ -1512,6 +1519,7 @@ export async function importServer(
       players: "0/20",
       createdAt: new Date().toISOString(),
       jarFile: manifest.server.jarFile || "server.jar",
+      ...(manifest.server.platform === "Fabric" ? fabricVersionsFromJar(manifest.server.mcVersion, manifest.server.jarFile) : undefined),
     };
 
     // Add to servers list
