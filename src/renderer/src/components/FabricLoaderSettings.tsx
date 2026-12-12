@@ -64,7 +64,7 @@ export function FabricLoaderSettings({ server, onUpdated }: { server: ServerReco
                         <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirm(false)}>Cancel</Button>
                     </div>}
             </>}
-            <p className="text-xs text-muted-foreground">Servers with unverified installed mods or custom startup scripts are blocked from automatic changes.</p>
+            <p className="text-xs text-muted-foreground">Installed mods and nested dependencies are checked before changes. Ambiguous metadata, compatibility warnings and custom startup scripts require manual review.</p>
             {message && <p role="status" className="text-sm break-words">{message}</p>}
         </CardContent>
     </Card>

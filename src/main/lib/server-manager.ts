@@ -1,7 +1,8 @@
 import { acquireServerLifecycleLock, withServerLifecycleLock } from "./server-lifecycle-lock";
 import { assertNoPendingRestore } from "./restore-guard";
 import { fabricLoaderService, fabricVersionsFromJar } from "./fabric-loader-service";
-import { applyFabricLauncher, assertNoUnverifiedMods } from "./fabric-loader-update";
+import { applyFabricLauncher } from "./fabric-loader-update";
+import { assertFabricModCompatibility } from "./fabric-mod-compatibility";
 import { app, BrowserWindow, dialog } from "electron";
 import os from "os";
 import path from "path";
@@ -884,7 +885,10 @@ export async function updateFabricLoader(
     if (!oldJar || !fabricVersionsFromJar(server.version, oldJar)) throw new Error("Unrecognized Fabric launcher; cannot update automatically");
     const launcher = await fabricLoaderService.resolve(server.version, selection);
     if (launcher.jarFile === oldJar) return { success: true };
-    await assertNoUnverifiedMods(server.serverPath);
+    const runtime = { minecraft: server.version, fabricloader: launcher.loaderVersion,
+      java: server.javaPath ? undefined : String(await getRequiredJavaVersion(server.version)) };
+    const warnings = await assertFabricModCompatibility(server.serverPath, runtime);
+    if (warnings.length) throw new Error("Fabric compatibility warnings require manual review: " + warnings.join("; "));
     const writeVersion = async (expectedJar: string, jar: string) => {
       const records = await loadServerList();
       const current = records.find(s => s.id === serverId);
@@ -901,7 +905,8 @@ export async function updateFabricLoader(
       oldScript: generateStartBat(server.ramMB, oldJar),
       newScript: generateStartBat(server.ramMB, launcher.jarFile),
       persist: async () => {
-        await assertNoUnverifiedMods(server.serverPath);
+        const warnings = await assertFabricModCompatibility(server.serverPath, runtime);
+        if (warnings.length) throw new Error("Fabric compatibility warnings require manual review: " + warnings.join("; "));
         await writeVersion(oldJar, launcher.jarFile);
       },
       rollbackMetadata: async () => {
