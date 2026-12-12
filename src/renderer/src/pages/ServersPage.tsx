@@ -42,7 +42,7 @@ import { Spinner } from "@/components/ui/spinner"
 import { MoreVertical, Server, Plus, CheckCircle2, Upload, Pencil, FolderOpen, Trash2, ChevronRight, Link2 } from "lucide-react"
 import type { ServerRecord, ServerCreationProgress, FabricLoaderCatalog } from "@shared/types"
 import { canAutoLinkBackend } from "@shared/velocity-network"
-import { recommendVelocityHeapMB } from "@shared/velocity-policy"
+import { recommendVelocityHeapMB, selectVelocityVersionOptions } from "@shared/velocity-policy"
 import { useServerStore } from "@/stores/serverStore"
 
 const ITEMS_PER_PAGE = 20
@@ -140,6 +140,7 @@ export function ServersPage() {
     // Form state
     const [newServerName, setNewServerName] = useState("")
     const [selectedVersion, setVersion] = useState("")
+    const [showVelocitySnapshots, setShowVelocitySnapshots] = useState(false)
     const [versionCatalog, setVersionCatalog] = useState<{ platform: string; versions: string[]; stale: boolean; error?: string } | null>(null)
     const [catalogRetry, setCatalogRetry] = useState(0)
     const [framework, setFramework] = useState("Paper")
@@ -151,8 +152,10 @@ export function ServersPage() {
     const [maxRamMB, setMaxRamMB] = useState(16384)
 
     const currentCatalog = versionCatalog?.platform === framework ? versionCatalog : null
-    const availableVersions = currentCatalog?.versions ?? []
-    const version = availableVersions.includes(selectedVersion) ? selectedVersion : availableVersions[0] ?? ""
+    const catalogVersions = currentCatalog?.versions ?? []
+    const velocityOptions = framework === "Velocity" ? selectVelocityVersionOptions(catalogVersions, selectedVersion, showVelocitySnapshots) : null
+    const availableVersions = velocityOptions?.available ?? catalogVersions
+    const version = velocityOptions?.selected ?? (availableVersions.includes(selectedVersion) ? selectedVersion : availableVersions[0] ?? "")
     const loadingVersions = !currentCatalog
     const currentLoaders = framework === "Fabric" && loaderCatalog?.game === version ? loaderCatalog : null
     const loaderSelection = loaderChoice?.game === version ? loaderChoice.selection : "stable"
@@ -172,6 +175,7 @@ export function ServersPage() {
     }, [framework, version, showCreateForm, loaderRetry])
     const handleFrameworkChange = (nextFramework: string) => {
         setFramework(nextFramework)
+        setShowVelocitySnapshots(false)
         if(nextFramework==="Velocity"||!["Paper","Purpur"].includes(nextFramework))setProxyId("none")
         setLoaderChoice(null)
         setLoaderCatalog(null)
@@ -254,6 +258,7 @@ export function ServersPage() {
             setLoaderCatalog(null)
             setLoaderChoice(null)
             setFramework("Paper")
+            setShowVelocitySnapshots(false)
             setRamOption("4096")
             setCustomRamMB("")
             setShowCreateForm(false)
@@ -469,12 +474,24 @@ export function ServersPage() {
                                             </SelectTrigger>
                                             <SelectContent className="max-h-60">
                                                 {availableVersions.map((v) => (
-                                                    <SelectItem key={v} value={v}>{v}</SelectItem>
+                                                    <SelectItem key={v} value={v}>{v}{framework === "Velocity" && v.endsWith("-SNAPSHOT") && <span className="ml-2 text-[10px] text-muted-foreground">Preview</span>}</SelectItem>
                                                 ))}
                                             </SelectContent>
                                         </Select>
+                                        {framework === "Velocity" && <>
+                                            <label className="flex items-center gap-2 text-xs text-muted-foreground cursor-pointer select-none">
+                                                <input type="checkbox" className="h-4 w-4 accent-primary" checked={showVelocitySnapshots} disabled={isCreating} onChange={event => {
+                                                    const checked = event.target.checked
+                                                    setShowVelocitySnapshots(checked)
+                                                    setVersion(selectVelocityVersionOptions(catalogVersions, version, checked).selected)
+                                                }}/>
+                                                Show snapshots
+                                            </label>
+                                            {version.endsWith("-SNAPSHOT") && <p className="text-[11px] text-muted-foreground">Development build; may be unstable.</p>}
+                                            {!loadingVersions && !currentCatalog?.error && !availableVersions.length && !showVelocitySnapshots && catalogVersions.some(v=>v.endsWith("-SNAPSHOT")) && <p className="text-[11px] text-muted-foreground">No release versions available. Enable snapshots to view development builds.</p>}
+                                        </>}
                                     </div>
-                                    <div className="grid gap-2">
+                                    <div className="grid gap-2 content-start">
                                         <FieldLabel>Platform</FieldLabel>
                                         <Select value={framework} onValueChange={handleFrameworkChange} disabled={isCreating}>
                                             <SelectTrigger>

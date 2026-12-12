@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { afterEach, expect, test, vi } from "vitest";
-import { recommendVelocityHeapMB, velocityJavaArgs, velocityJavaMajor } from "@shared/velocity-policy";
+import { recommendVelocityHeapMB, velocityJavaArgs, velocityJavaMajor, selectVelocityVersionOptions } from "@shared/velocity-policy";
 import { parseServerVersions } from "../../../main/lib/server-version-catalog";
 import { selectVelocityArtifact } from "../../../main/lib/velocity-download";
 import { searchModrinthProjects, listModrinthVersions } from "../../../main/lib/modrinth";
@@ -47,4 +47,22 @@ test("version selection never falls back to Paper or BungeeCord builds",async()=
  mock.mockImplementation(async()=>Response.json([]));
  expect(await listModrinthVersions("VelocityEmptyFixture","velocity")).toEqual([]);
  expect(mock).toHaveBeenCalledTimes(2);
+});
+
+test("snapshot visibility is opt-in and hiding a selected snapshot restores a release",()=>{
+ const catalog=["4.3.1","4.3.0","4.3.2-SNAPSHOT","3.6.0-SNAPSHOT"];
+ expect(selectVelocityVersionOptions(catalog,"")).toEqual({available:["4.3.1","4.3.0"],selected:"4.3.1"});
+ expect(selectVelocityVersionOptions(catalog,"4.3.0",true)).toEqual({available:catalog,selected:"4.3.0"});
+ expect(selectVelocityVersionOptions(catalog,"4.3.2-SNAPSHOT",true).selected).toBe("4.3.2-SNAPSHOT");
+ expect(selectVelocityVersionOptions(catalog,"4.3.2-SNAPSHOT",false)).toEqual({available:["4.3.1","4.3.0"],selected:"4.3.1"});
+ expect(selectVelocityVersionOptions(["4.3.2-SNAPSHOT"],"",false)).toEqual({available:[],selected:""});
+ expect(selectVelocityVersionOptions(["4.3.2-SNAPSHOT"],"",true).selected).toBe("4.3.2-SNAPSHOT");
+ expect(selectVelocityVersionOptions(catalog,"4.3.1",true).selected).toBe("4.3.1");
+});
+test("explicit snapshot selection downloads a development build without relaxing release rules",()=>{
+ const hash="a".repeat(64),name="velocity-4.3.2-SNAPSHOT-57.jar";
+ const artifact={name,checksums:{sha256:hash},url:"https://fill-data.papermc.io/v1/objects/"+hash+"/"+name};
+ const builds=[{id:56,channel:"BETA",downloads:{"server:default":artifact}},{id:57,channel:"UNSTABLE",downloads:{"server:default":artifact}}];
+ expect(selectVelocityArtifact("4.3.2-SNAPSHOT",builds)).toMatchObject({build:57,channel:"UNSTABLE"});
+ expect(()=>selectVelocityArtifact("4.3.1",builds)).toThrow("No suitable");
 });

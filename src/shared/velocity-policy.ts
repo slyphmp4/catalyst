@@ -33,3 +33,9 @@ export function parseVelocityPlayerCount(raw: string): number | null {
   const count = Number(match[1]);
   return Number.isSafeInteger(count) && count >= 0 ? count : null;
 }
+
+/** Snapshot builds are opt-in. Preserve the provider's stable-first order. */
+export function selectVelocityVersionOptions(versions: readonly string[], selected: string, showSnapshots = false) {
+  const available = versions.filter(version => isVelocityVersion(version) && (showSnapshots || !version.endsWith("-SNAPSHOT")));
+  return { available, selected: available.includes(selected) ? selected : available[0] ?? "" };
+}
