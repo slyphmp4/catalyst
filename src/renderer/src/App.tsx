@@ -1,4 +1,4 @@
-import { Component, type ReactNode, useState, useEffect, useCallback, Suspense, lazy } from 'react';
+import { Component, type ReactNode, useState, useEffect, Suspense, lazy } from 'react';
 import { createHashRouter, RouterProvider } from "react-router-dom";
 import { SpinnerButton } from "@/components/SpinnerButton";
 import { TitleBar } from "@/components/TitleBar";
@@ -110,68 +110,69 @@ const App = () => {
     const [isMaximized, setIsMaximized] = useState(false);
     const [showDashboard, setShowDashboard] = useState(false);
 
-    const transitionToDashboard = useCallback(() => {
-        setShowDashboard(true);
-        setShowTitleBar(true);
-        window.context?.setAlwaysOnTop?.(false);
-        // Resize after a short delay to let the dashboard render
-        setTimeout(() => {
-            window.context?.resizeWindow?.();
-        }, 200);
-    }, []);
-
     useEffect(() => {
-        window.context?.setAlwaysOnTop?.(true);
-
-        // Show spinner after a brief delay (indicates loading)
-        const showSpinnerTimer = setTimeout(() => {
-            setShowSpinner(true);
-        }, 300);
-
-        const startTime = Date.now();
-
-        // Event-based readiness: signal the main process and wait for confirmation
-        // Also use a maximum timeout as fallback to prevent infinite splash
+        let disposed = false;
         let resolved = false;
 
-        const onReady = () => {
-            if (resolved) return;
-            resolved = true;
+        window.context?.setAlwaysOnTop?.(true);
 
-            const elapsed = Date.now() - startTime;
-            const remaining = Math.max(0, MIN_SPLASH_MS - elapsed);
+        const showSpinnerTimer = setTimeout(() => {
+            if (!disposed) setShowSpinner(true);
+        }, 300);
+        const startTime = Date.now();
 
-            // Ensure minimum splash display time for smooth UX
-            setTimeout(transitionToDashboard, remaining);
+        const transitionToDashboard = () => {
+            if (disposed) return;
+            setShowDashboard(true);
+            setShowTitleBar(true);
+            window.context?.setAlwaysOnTop?.(false);
         };
 
-        // Try IPC-based readiness signal
-        window.context?.appReady?.()
-            .then(() => onReady())
-            .catch(() => onReady());
+        const onReady = () => {
+            if (disposed || resolved) return;
+            resolved = true;
+            const elapsed = Date.now() - startTime;
+            const remaining = Math.max(0, MIN_SPLASH_MS - elapsed);
+            clearTimeout(readyTimer);
+            readyTimer = setTimeout(transitionToDashboard, remaining);
+        };
 
-        // Fallback timeout in case IPC fails
-        const fallbackTimer = setTimeout(onReady, 2500);
+        // Install the fallback before attaching asynchronous readiness callbacks.
+        let readyTimer = setTimeout(onReady, 2500);
+        window.context?.appReady?.()
+            .then(onReady, onReady);
 
         const unsubscribe = window.context?.onResizeStep?.(() => {
-            window.dispatchEvent(new Event("resize"));
+            if (!disposed) window.dispatchEvent(new Event("resize"));
         });
 
-        let unsubscribeWindowState: (() => void) | undefined;
+        let receivedWindowState = false;
+        const unsubscribeWindowState = window.context?.onWindowStateChanged?.(state => {
+            if (disposed) return;
+            receivedWindowState = true;
+            setIsMaximized(state.isMaximized);
+        });
         window.context?.getWindowState?.().then(state => {
-            setIsMaximized(state.isMaximized);
-        });
-        unsubscribeWindowState = window.context?.onWindowStateChanged?.(state => {
-            setIsMaximized(state.isMaximized);
-        });
+            if (!disposed && !receivedWindowState) setIsMaximized(state.isMaximized);
+        }).catch(() => { /* Keep the default until a window-state event arrives. */ });
 
         return () => {
+            disposed = true;
             clearTimeout(showSpinnerTimer);
-            clearTimeout(fallbackTimer);
+            clearTimeout(readyTimer);
             unsubscribe?.();
             unsubscribeWindowState?.();
         };
-    }, [transitionToDashboard]);
+    }, []);
+
+    // Resize only after the dashboard has committed; cleanup covers StrictMode and unmounts.
+    useEffect(() => {
+        if (!showDashboard) return;
+        const timer = setTimeout(() => {
+            window.context?.resizeWindow?.();
+        }, 200);
+        return () => clearTimeout(timer);
+    }, [showDashboard]);
 
     return (
         <div className="relative w-full h-full min-h-screen bg-background text-foreground" style={{ borderRadius: '12px', overflow: 'auto' }}>

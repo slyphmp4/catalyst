@@ -1,3 +1,5 @@
+import { acquireServerLifecycleLock } from "./server-lifecycle-lock";
+import { assertNoPendingRestore } from "./restore-guard";
 import { BrowserWindow } from "electron";
 import { spawn, ChildProcess, execFile } from "child_process";
 import { ConsoleLine, ServerStats, ServerStatusUpdate } from "@shared/types";
@@ -423,12 +425,13 @@ export async function startServer(
     return { success: false, error: "Server is already running" };
   }
 
-  const server = await getServer(serverId);
-  if (!server) {
-    return { success: false, error: "Server not found" };
-  }
+  const release = acquireServerLifecycleLock(serverId);
+  if (!release) return { success: false, error: "Server startup or restore is already in progress" };
 
   try {
+    const server = await getServer(serverId);
+    if (!server) return { success: false, error: "Server not found" };
+    await assertNoPendingRestore(server.serverPath);
     const args = buildJavaArgs(server.ramMB, server.jarFile || "server.jar");
     
     let javaExecutable = server.javaPath;
@@ -609,6 +612,8 @@ export async function startServer(
   } catch (err) {
     const msg = err instanceof Error ? err.message : "Unknown error";
     return { success: false, error: msg };
+  } finally {
+    release();
   }
 }
 

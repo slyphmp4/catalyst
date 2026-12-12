@@ -1,0 +1,95 @@
+name: Quality gates
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quality-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Verify (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Install locked dependencies
+        run: npm ci
+      - name: Report dependency audit (full and production)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for scope in all production; do
+            status=0
+            args=()
+            if [[ "$scope" == production ]]; then args+=(--omit=dev); fi
+            npm audit "${args[@]}" --json > "$RUNNER_TEMP/catalyst-audit-$scope.json" || status=$?
+            node scripts/report-dependency-audit.cjs "$RUNNER_TEMP/catalyst-audit-$scope.json" "$scope" "$status"
+          done
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Run unit and regression tests
+        run: npm run test:unit -- --run
+      - name: Verify real Modrinth installations and downloads
+        env:
+          CATALYST_MODRINTH_LIVE_TEST: '1'
+        run: npm run test:unit -- --run src/renderer/src/__test__/modrinth-live.test.ts
+      - name: Verify extraction of genuine Temurin JDK archives
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for major in 17 25; do
+            metadata="$(curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 2 --max-time 60 "https://api.adoptium.net/v3/assets/latest/$major/hotspot?architecture=x64&image_type=jdk&os=linux&vendor=eclipse")"
+            url="$(jq -er '.[0].binary.package.link' <<< "$metadata")"
+            checksum="$(jq -er '.[0].binary.package.checksum' <<< "$metadata")"
+            [[ "$checksum" =~ ^[0-9a-fA-F]{64}$ ]]
+            [[ "$url" == https://github.com/adoptium/temurin"$major"-binaries/releases/download/* ]]
+            archive="$RUNNER_TEMP/temurin-$major.tar.gz"
+            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 2 --max-time 300 "$url" --output "$archive"
+            printf '%s  %s\n' "$checksum" "$archive" | sha256sum --check
+            CATALYST_JDK_ARCHIVE="$archive" CATALYST_JDK_MAJOR="$major" npm run test:unit -- --run src/renderer/src/__test__/runtime-tar.test.ts -t "extracts a genuine vendor JDK"
+            rm -f "$archive"
+          done
+      - name: Build application
+        run: npm run build
+      - name: Smoke test Electron trust boundary (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Configure Electron's bundled sandbox on the disposable hosted runner.
+          # Do not bypass sandboxing with --no-sandbox.
+          test "${{ runner.environment }}" = "github-hosted"
+          sandbox="node_modules/electron/dist/chrome-sandbox"
+          test -f "$sandbox" && test ! -L "$sandbox"
+          sudo chown root:root "$sandbox"
+          sudo chmod 4755 "$sandbox"
+          test "$(stat -c '%u:%g:%a' "$sandbox")" = "0:0:4755"
+          xvfb-run -a npx --no-install electron scripts/smoke-electron-trust.cjs
+      - name: Smoke test Electron trust boundary (Windows)
+        if: runner.os == 'Windows'
+        run: npx --no-install electron scripts/smoke-electron-trust.cjs
+      - name: Smoke test compiled backup worker
+        run: node scripts/smoke-backup-worker.cjs
+      - name: Package Windows application without publishing
+        if: runner.os == 'Windows'
+        run: npx --no-install electron-builder --win --dir --publish never

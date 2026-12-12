@@ -1,25 +1,18 @@
 import { app } from "electron";
 import path from "path";
 import fs from "fs/promises";
-import { createWriteStream, existsSync } from "fs";
-import { spawn, execFile, execFileSync } from "child_process";
-import https from "https";
-import AdmZip from "adm-zip";
-import crypto from "crypto";
-import { isPathWithin } from "./safety";
+import { existsSync } from "fs";
+import { execFile, execFileSync } from "child_process";
+import { renameWithoutOverwrite } from "./safety";
+import { downloadRuntimeArchive } from "./runtime-download";
+import { extractBackupArchive } from "./backup-extract";
+import { extractRuntimeTar } from "./runtime-tar";
 
 const RUNTIMES_DIR = path.join(app.getPath("userData"), "runtimes");
 
-/** Download timeout: 10 minutes max for the entire download */
-const DOWNLOAD_TIMEOUT_MS = 10 * 60 * 1000;
-/** Stall timeout: abort if no data received for 30 seconds */
-const DOWNLOAD_STALL_TIMEOUT_MS = 30 * 1000;
-/** Extraction timeout for tar: 5 minutes */
-const EXTRACTION_TIMEOUT_MS = 5 * 60 * 1000;
 
 export { getRequiredJavaVersion } from "./java-requirements";
 import { createRuntimeInstallCoordinator, type RuntimeProgress } from "./runtime-install-coordinator";
-
 const coordinateInstall = createRuntimeInstallCoordinator();
 
 function getPlatformString(): string {
@@ -27,7 +20,7 @@ function getPlatformString(): string {
     case "win32": return "windows";
     case "darwin": return "mac";
     case "linux": return "linux";
-    default: return "windows";
+    default: throw new Error("Unsupported Java runtime platform: " + process.platform);
   }
 }
 
@@ -35,7 +28,7 @@ function getArchString(): string {
   const arch = process.arch;
   if (arch === "x64") return "x64";
   if (arch === "arm64") return "aarch64";
-  return "x64"; // Fallback
+  throw new Error("Unsupported Java runtime architecture: " + arch);
 }
 
 /**
@@ -43,10 +36,9 @@ function getArchString(): string {
  */
 export async function getJavaVersion(javaPath: string): Promise<number | null> {
   return new Promise((resolve) => {
-    execFile(javaPath, ["-version"], { timeout: 10000 }, (error, _stdout, stderr) => {
+    execFile(javaPath, ["-version"], { timeout: 10000, windowsHide: true }, (error, stdout, stderr) => {
       if (error) return resolve(null);
-      const versionStr = stderr.split("\n")[0];
-      resolve(parseJavaVersion(versionStr));
+      resolve(parseJavaVersion(stderr + "\n" + stdout));
     });
   });
 }
@@ -135,7 +127,10 @@ export async function discoverInstalledJavas(): Promise<Array<{ path: string; ve
     try {
         const runtimes = await fs.readdir(RUNTIMES_DIR);
         for (const r of runtimes) {
+            if (!/^java-\d+$/.test(r)) continue;
             const rPath = path.join(RUNTIMES_DIR, r);
+            const info = await fs.lstat(rPath);
+            if (!info.isDirectory() || info.isSymbolicLink()) continue;
             const jdkHome = await findJdkHome(rPath);
             if (jdkHome) {
                 const bin = path.join(jdkHome, "bin", process.platform === "win32" ? "java.exe" : "java");
@@ -169,181 +164,13 @@ async function findJavaBinaries(dir: string, found: Set<string>, depth: number) 
   } catch {}
 }
 
-/**
- * Downloads a file from a URL with timeout and stall detection.
- */
-async function downloadFile(url: string, destPath: string, onProgress?: (downloaded: number, total: number) => void): Promise<void> {
-  const tempPath = `${destPath}.${Date.now()}.tmp`;
-
-  return new Promise((resolve, reject) => {
-    if (new URL(url).protocol !== "https:") {
-      reject(new Error("Downloads must use HTTPS"));
-      return;
-    }
-
-    let settled = false;
-    const settle = (fn: () => void) => {
-      if (!settled) {
-        settled = true;
-        fn();
-      }
-    };
-
-    const file = createWriteStream(tempPath);
-
-    const overallTimer = setTimeout(() => {
-      settle(() => {
-        request.destroy();
-        file.close();
-        fs.unlink(tempPath).catch(() => {});
-        reject(new Error(`Download timed out after ${DOWNLOAD_TIMEOUT_MS / 1000} seconds`));
-      });
-    }, DOWNLOAD_TIMEOUT_MS);
-
-    let stallTimer: ReturnType<typeof setTimeout> | null = null;
-    const resetStallTimer = () => {
-      if (stallTimer) clearTimeout(stallTimer);
-      stallTimer = setTimeout(() => {
-        settle(() => {
-          request.destroy();
-          file.close();
-          fs.unlink(tempPath).catch(() => {});
-          reject(new Error(`Download stalled \u2014 no data received for ${DOWNLOAD_STALL_TIMEOUT_MS / 1000} seconds`));
-        });
-      }, DOWNLOAD_STALL_TIMEOUT_MS);
-    };
-
-    const cleanupTimers = () => {
-      clearTimeout(overallTimer);
-      if (stallTimer) clearTimeout(stallTimer);
-    };
-
-    const request = https.get(url, (response) => {
-      if (response.statusCode && response.statusCode >= 300 && response.statusCode < 400 && response.headers.location) {
-        cleanupTimers();
-        file.close();
-        fs.unlink(tempPath).catch(() => {});
-        const redirectUrl = new URL(response.headers.location, url).toString();
-        downloadFile(redirectUrl, destPath, onProgress).then(resolve).catch(reject);
-        return;
-      }
-
-      if (response.statusCode && (response.statusCode < 200 || response.statusCode >= 300)) {
-        cleanupTimers();
-        file.close();
-        fs.unlink(tempPath).catch(() => {});
-        settle(() => reject(new Error(`HTTP ${response.statusCode} downloading ${url}`)));
-        return;
-      }
-      
-      const totalBytes = parseInt(response.headers['content-length'] || "0", 10);
-      const expectedSha256 = String(response.headers["x-checksum-sha256"] || response.headers["x-amz-meta-sha256"] || "").trim().toLowerCase();
-      const sha256 = crypto.createHash("sha256");
-      let downloadedBytes = 0;
-
-      resetStallTimer();
-
-      response.on('data', (chunk) => {
-        downloadedBytes += chunk.length;
-        sha256.update(chunk);
-        resetStallTimer();
-        if (onProgress) onProgress(downloadedBytes, totalBytes);
-      });
-
-      response.pipe(file);
-      file.on("finish", () => {
-        cleanupTimers();
-        file.close(async (err) => {
-            if (err) {
-                await fs.unlink(tempPath).catch(() => {});
-                settle(() => reject(err));
-                return;
-            }
-            try {
-                const actualSha256 = sha256.digest("hex");
-                if (expectedSha256 && actualSha256 !== expectedSha256) {
-                    await fs.unlink(tempPath).catch(() => {});
-                    settle(() => reject(new Error("Java download integrity check failed")));
-                    return;
-                }
-                try { await fs.rm(destPath, { force: true }); } catch {}
-                await fs.rename(tempPath, destPath);
-                settle(() => resolve());
-            } catch (moveErr) {
-                await fs.unlink(tempPath).catch(() => {});
-                settle(() => reject(moveErr));
-            }
-        });
-      });
-    });
-
-    request.on("error", (err) => {
-      cleanupTimers();
-      file.close();
-      fs.unlink(tempPath).catch(() => {});
-      settle(() => reject(new Error(`Download failed: ${err.message}`)));
-    });
-  });
-}
-
 function extractArchive(archivePath: string, destDir: string): Promise<void> {
   if (process.platform === "win32") {
-    return new Promise((resolve, reject) => {
-      try {
-        const zip = new AdmZip(archivePath);
-        const resolvedDestDir = path.resolve(destDir);
-        for (const entry of zip.getEntries()) {
-          const outputPath = path.resolve(destDir, entry.entryName);
-          if (!isPathWithin(outputPath, resolvedDestDir)) {
-            reject(new Error(`Unsafe ZIP entry in Java runtime archive: ${entry.entryName}`));
-            return;
-          }
-        }
-        zip.extractAllTo(destDir, true);
-        resolve();
-      } catch (err) {
-        reject(new Error(`ZIP extraction failed: ${err instanceof Error ? err.message : String(err)}`));
-      }
+    return extractBackupArchive(archivePath, destDir, null, {
+      maxEntries: 100_000, maxEntryBytes: 2 * 1024 ** 3, maxTotalBytes: 2 * 1024 ** 3
     });
   }
-
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    const settle = (fn: () => void) => {
-      if (!settled) {
-        settled = true;
-        fn();
-      }
-    };
-
-    const proc = spawn("tar", ["-xzf", archivePath, "-C", destDir]);
-    let stderrOutput = "";
-    if (proc.stderr) {
-      proc.stderr.on("data", (data) => {
-        stderrOutput += data.toString();
-      });
-    }
-
-    const timer = setTimeout(() => {
-      proc.kill("SIGKILL");
-      settle(() => reject(new Error(`Extraction timed out after ${EXTRACTION_TIMEOUT_MS / 1000} seconds`)));
-    }, EXTRACTION_TIMEOUT_MS);
-
-    proc.on("close", (code) => {
-      clearTimeout(timer);
-      if (code === 0) {
-        settle(() => resolve());
-      } else {
-        const errMsg = stderrOutput.trim() ? `: ${stderrOutput.trim()}` : "";
-        settle(() => reject(new Error(`tar extraction failed with code ${code}${errMsg}`)));
-      }
-    });
-
-    proc.on("error", (err) => {
-      clearTimeout(timer);
-      settle(() => reject(new Error(`Failed to run tar: ${err.message}`)));
-    });
-  });
+  return extractRuntimeTar(archivePath, destDir);
 }
 
 async function findJdkHome(dir: string): Promise<string | null> {
@@ -377,10 +204,7 @@ export function ensureJavaInstalled(version: number, onProgress?: RuntimeProgres
   return coordinateInstall(version, report => installJavaRuntime(version, report), onProgress);
 }
 
-async function installJavaRuntime(
-    version: number,
-    onProgress?: RuntimeProgress
-): Promise<string> {
+async function installJavaRuntime(version: number, onProgress: RuntimeProgress): Promise<string> {
   // 1. Discover existing javas first
   if (onProgress) onProgress('discovering', 0);
   const installed = await discoverInstalledJavas();
@@ -398,62 +222,66 @@ async function installJavaRuntime(
     return bestMatch.path;
   }
 
-  // Not found, proceed with download
-  const runtimeName = `java-${version}`;
-  const runtimePath = path.join(RUNTIMES_DIR, runtimeName);
+  const runtimePath = path.join(RUNTIMES_DIR, "java-" + version);
   const executableName = process.platform === "win32" ? "java.exe" : "java";
-  const archiveExt = process.platform === "win32" ? ".zip" : ".tar.gz";
-  const archiveName = `java-${version}${archiveExt}`;
-  const archivePath = path.join(RUNTIMES_DIR, archiveName);
-
+  let staging: string | undefined;
+  let preserve = false;
   try {
     await fs.mkdir(RUNTIMES_DIR, { recursive: true });
-
-    // Double check managed runtimes dir specifically
-    try {
-        const jdkHome = await findJdkHome(runtimePath);
-        if (jdkHome) {
-            const bin = path.join(jdkHome, "bin", executableName);
-            if (await getJavaVersion(bin) === version) {
-                if (onProgress) onProgress('downloading', 100);
-                return bin;
-            }
-        }
-    } catch {}
-
-    // Download Java
-    if (onProgress) onProgress('downloading', 0, 0, 0);
-    const platform = getPlatformString();
-    const arch = getArchString();
-    const url = `https://api.adoptium.net/v3/binary/latest/${version}/ga/${platform}/${arch}/jdk/hotspot/normal/eclipse`;
-
-    await downloadFile(url, archivePath, (downloaded, total) => {
-      let percent = 0;
-      if (total > 0) percent = (downloaded / total) * 100;
-      if (onProgress) onProgress('downloading', percent, downloaded, total);
+    const root = await fs.lstat(RUNTIMES_DIR);
+    if (!root.isDirectory() || root.isSymbolicLink()) throw new Error("Unsafe runtime directory");
+    // Install privately; discovery ignores directories that are not named java-N.
+    staging = await fs.mkdtemp(path.join(RUNTIMES_DIR, ".install-java-" + version + "-"));
+    const archivePath = path.join(staging, process.platform === "win32" ? "runtime.zip" : "runtime.tar.gz");
+    const extracted = path.join(staging, "extracted");
+    await fs.mkdir(extracted);
+    onProgress("downloading", 0, 0, 0);
+    await downloadRuntimeArchive(version, getPlatformString(), getArchString(), archivePath, (downloaded, total) => {
+      onProgress("downloading", total ? Math.min(100, downloaded / total * 100) : 0, downloaded, total);
     });
-
-    // Extract
-    if (onProgress) onProgress('extracting', 0);
-    try { await fs.rm(runtimePath, { recursive: true, force: true }); } catch {}
-    await fs.mkdir(runtimePath, { recursive: true });
-    await extractArchive(archivePath, runtimePath);
-    await fs.unlink(archivePath).catch(() => {});
-
-    const jdkHome = await findJdkHome(runtimePath);
-    if (!jdkHome) throw new Error(`JDK home not found after extraction`);
-
-    const bin = path.join(jdkHome, "bin", executableName);
-    await fs.access(bin);
+    onProgress("extracting", 0);
+    await extractArchive(archivePath, extracted);
+    await fs.unlink(archivePath);
+    const home = await findJdkHome(extracted);
+    if (!home) throw new Error("JDK home not found after extraction");
+    const bin = path.join(home, "bin", executableName);
+    const info = await fs.lstat(bin);
+    if (!info.isFile() || info.isSymbolicLink()) throw new Error("Invalid Java executable");
     if (process.platform !== "win32") await fs.chmod(bin, 0o755);
     if (await getJavaVersion(bin) !== version) throw new Error("Installed Java runtime has unexpected version");
+    const relativeBin = path.relative(extracted, bin);
 
-    if (onProgress) onProgress('extracting', 100);
-    return bin;
+    // Keep an existing invalid runtime recoverable until the verified replacement is published.
+    const previous = path.join(staging, "previous");
+    let movedPrevious = false;
+    try {
+      const current = await fs.lstat(runtimePath);
+      if (!current.isDirectory() || current.isSymbolicLink()) throw new Error("Unsafe existing managed runtime");
+      const existingHome = await findJdkHome(runtimePath);
+      if (existingHome) {
+        const existingBin = path.join(existingHome, "bin", executableName);
+        if (await getJavaVersion(existingBin) === version) return existingBin;
+      }
+      await renameWithoutOverwrite(runtimePath, previous);
+      movedPrevious = true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+    try {
+      await renameWithoutOverwrite(extracted, runtimePath);
+    } catch (error) {
+      if (movedPrevious) {
+        try { await renameWithoutOverwrite(previous, runtimePath); }
+        catch { preserve = true; throw new Error("Runtime rollback incomplete; previous runtime retained at " + previous); }
+      }
+      throw error;
+    }
+    onProgress("extracting", 100);
+    return path.join(runtimePath, relativeBin);
   } catch (err) {
-    await fs.unlink(archivePath).catch(() => {});
-    await fs.rm(runtimePath, { recursive: true, force: true }).catch(() => {});
-    throw new Error(`Failed to install Java ${version}: ${err instanceof Error ? err.message : String(err)}`);
+    throw new Error("Failed to install Java " + version + ": " + (err instanceof Error ? err.message : String(err)));
+  } finally {
+    if (staging && !preserve) await fs.rm(staging, { recursive: true, force: true }).catch(console.warn);
   }
 }
 
