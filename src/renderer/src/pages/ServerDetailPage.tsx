@@ -1249,31 +1249,7 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
         return unsubscribe
     }, [])
 
-    const handleStart = async () => {
-        if (!id || !server) return
-        if (server.framework === "Velocity") { await doStartServer(false); return }
-        // Check if EULA needs to be accepted (new servers or servers where it hasn't been accepted)
-        // Treat eulaAccepted === undefined as true for backward compatibility with existing servers
-        if (server.eulaAccepted === false) {
-            setEulaDialogOpen(true)
-            return
-        }
-        if (server.proxyLink) { await doStartServer(false); return }
-        // Check if ngrok is enabled globally (not just per-server setting)
-        const [ngrokEnabled, hasToken] = await Promise.all([
-            window.context.isNgrokEnabled(), window.context.isNgrokAuthtokenConfigured(),
-        ])
-        
-        // Auto-start ngrok if enabled globally and has token
-        if (ngrokEnabled && hasToken) {
-            await doStartServer(true)
-        } else {
-            await doStartServer(false)
-        }
-    }
-
-    const doStartServer = async (withNgrok = false) => {
-        if (!id) return
+    const doStartServer = useCallback(async (withNgrok = false) => {
         setStarting(true)
         setError(null)
         try {
@@ -1283,12 +1259,9 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
                 if (result.error !== "Startup cancelled") setError(result.error || "Failed to start server")
                 await refreshServers()
             } else if (withNgrok) {
-                // Start ngrok tunnel after server starts
                 // The main process reads the current port under the network lock.
                 const ngrokResult = await window.context.startNgrok(id)
-                if (!ngrokResult.success) {
-                    setError(ngrokResult.error || "Failed to start ngrok tunnel")
-                }
+                if (!ngrokResult.success) setError(ngrokResult.error || "Failed to start ngrok tunnel")
             }
         } catch {
             setError("Could not confirm startup. Check the server status and console.")
@@ -1296,10 +1269,37 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
         } finally {
             setStarting(false)
         }
-    }
+    }, [id, refreshServers])
+
+    const startRequested = useRef(false)
+    const handleStart = useCallback(async () => {
+        if (!canStart || startRequested.current) return
+        if (server.framework !== "Velocity" && server.eulaAccepted === false) {
+            setEulaDialogOpen(true)
+            return
+        }
+        startRequested.current = true
+        try {
+            if (server.framework === "Velocity" || server.proxyLink) {
+                await doStartServer(false)
+                return
+            }
+            const [enabled, configured] = await Promise.all([
+                window.context.isNgrokEnabled(), window.context.isNgrokAuthtokenConfigured(),
+            ])
+            await doStartServer(enabled && configured)
+        } catch {
+            setError("Could not check tunnel preferences. Retry Start.")
+        } finally {
+            startRequested.current = false
+        }
+    }, [canStart, doStartServer, server.framework, server.eulaAccepted, server.proxyLink])
 
     useEffect(() => {
-        if (!shouldAutoStart) return
+        if (!shouldAutoStart) {
+            autoStartConsumedRef.current = null
+            return
+        }
         if (autoStartConsumedRef.current === id) return
         autoStartConsumedRef.current = id
         navigate(`/servers/${id}`, { replace: true })

@@ -20,7 +20,7 @@ const fixtures = ["one", "two"].map((id, i) => {
   fs.writeFileSync(path.join(serverPath, "server.properties"), "server-port=" + (25581 + i) + "\n");
   return {
     id, serverPath, name: "Smoke " + id, framework: i ? "Purpur" : "Paper", version: "1.21.1",
-    ramMB: 1024, status: "Offline", players: "0/20", createdAt: new Date().toISOString(),
+    ramMB: 1024, eulaAccepted: false, status: "Offline", players: "0/20", createdAt: new Date().toISOString(),
   };
 });
 fs.writeFileSync(path.join(profile, "servers.json"), JSON.stringify(fixtures));
@@ -107,6 +107,26 @@ async function verify(window) {
   })()`);
   assert.deepEqual(editor, ["server-port=25581\n", "server-port=25581\n"]);
   console.log("Keyboard tab switching and Quick Editor fixture verified");
+  const cancelled = await contents.executeJavaScript(`(async () => {
+    location.hash = "#/servers/two?start=true";
+    const deadline = performance.now() + 7000;
+    while (performance.now() < deadline) {
+      const dialog = document.querySelector('[role="alertdialog"]');
+      if (dialog?.textContent.includes("Minecraft EULA") && !location.hash.includes("start=")) {
+        const cancel = Array.from(dialog.querySelectorAll("button")).find(node => node.textContent === "Cancel");
+        if (!cancel) return false;
+        cancel.click();
+        return true;
+      }
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    return false;
+  })()`);
+  assert.equal(cancelled, true, "Auto-start must consume the URL once and still require consent");
+  const server = await contents.executeJavaScript('window.context.getServer("two")');
+  assert.equal(server.eulaAccepted, false);
+  assert.equal(server.status, "Offline");
+  console.log("Cancelled auto-start left the disposable server offline");
   await contents.executeJavaScript("location.hash = '#/servers'; void 0");
 
   // A non-registered WebContents with the same preload must still be denied.
