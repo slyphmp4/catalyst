@@ -32,6 +32,18 @@ jobs:
           cache: npm
       - name: Install locked dependencies
         run: npm ci
+      - name: Report dependency audit (full and production)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for scope in all production; do
+            status=0
+            args=()
+            if [[ "$scope" == production ]]; then args+=(--omit=dev); fi
+            npm audit "${args[@]}" --json > "$RUNNER_TEMP/catalyst-audit-$scope.json" || status=$?
+            node scripts/report-dependency-audit.cjs "$RUNNER_TEMP/catalyst-audit-$scope.json" "$scope" "$status"
+          done
       - name: Typecheck
         run: npm run typecheck
       - name: Run unit and regression tests
@@ -55,6 +67,8 @@ jobs:
           done
       - name: Build application
         run: npm run build
+      - name: Smoke test compiled backup worker
+        run: node scripts/smoke-backup-worker.cjs
       - name: Package Windows application without publishing
         if: runner.os == 'Windows'
         run: npx --no-install electron-builder --win --dir --publish never
