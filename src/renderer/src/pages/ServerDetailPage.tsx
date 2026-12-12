@@ -102,7 +102,6 @@ import type {
     FabricInstallPreview,
     ModrinthGalleryImage,
     BackupEntry,
-    NgrokStatus,
 } from "@shared/types"
 import { useServerStore } from "@/stores/serverStore"
 
@@ -911,7 +910,8 @@ export function ServerDetailPage() {
     const [ngrokDialogOpen, setNgrokDialogOpen] = useState(false)
     const [ngrokInstalling, setNgrokInstalling] = useState(false)
     const [ngrokInstallProgress, setNgrokInstallProgress] = useState(0)
-    const [ngrokStatus, setNgrokStatus] = useState<NgrokStatus | null>(null)
+    const [tunnel, setTunnel] = useState<{ serverId: string; url: string } | null>(null)
+    const tunnelUrl = tunnel && tunnel.serverId === id ? tunnel.url : undefined
     const [ngrokAuthtoken, setNgrokAuthtoken] = useState("")
     const [ngrokAuthtokenError, setNgrokAuthtokenError] = useState<string | null>(null)
     const [localIp, setLocalIp] = useState("localhost")
@@ -1298,18 +1298,23 @@ export function ServerDetailPage() {
         window.context.getLocalIp().then(setLocalIp).catch(() => setLocalIp("localhost"))
     }, [])
 
-    // Ngrok URL change subscriber
+    // A public endpoint belongs to this process, never to the saved server record.
     useEffect(() => {
         if (!id) return
+        let current = true
+        let receivedEvent = false
+        setTunnel(null)
         const unsubscribe = window.context.onNgrokUrlChanged((info) => {
-            if (info.serverId === id) {
-                setServer((prev) => prev ? { ...prev, ngrokUrl: info.publicUrl } : prev)
-                setNgrokStatus((prev) => prev ? { ...prev, tunnelActive: true, publicUrl: info.publicUrl } : prev)
-                // Persist ngrok URL to server record
-                window.context.updateServerSettings(id, { ngrokUrl: info.publicUrl })
-            }
+            if (info.serverId !== id) return
+            receivedEvent = true
+            setTunnel(info.publicUrl ? { serverId: id, url: info.publicUrl } : null)
         })
-        return unsubscribe
+        void window.context.getNgrokStatus(id).then(status => {
+            if (current && !receivedEvent && status.tunnelActive && status.publicUrl) {
+                setTunnel({ serverId: id, url: status.publicUrl })
+            }
+        }).catch(() => { /* An unknown endpoint must stay hidden. */ })
+        return () => { current = false; unsubscribe() }
     }, [id])
 
     // Ngrok install progress subscriber
@@ -1319,13 +1324,6 @@ export function ServerDetailPage() {
         })
         return unsubscribe
     }, [])
-
-    // Get ngrok status when server changes
-    useEffect(() => {
-        if (id) {
-            window.context.getNgrokStatus(id).then(setNgrokStatus)
-        }
-    }, [id])
 
     const handleStart = async () => {
         if (!id || !server) return
@@ -1480,7 +1478,7 @@ export function ServerDetailPage() {
     }
 
     const handleCopyNgrokUrl = async () => {
-        const url = server?.ngrokUrl || ngrokStatus?.publicUrl
+        const url = tunnelUrl
         if (url) {
             await navigator.clipboard.writeText(url)
             setNgrokUrlCopied(true)
@@ -2263,14 +2261,14 @@ export function ServerDetailPage() {
                                 <Globe className="h-3 w-3" />
                                 {ipCopied ? "Copied!" : `${server.framework === "Velocity" ? formatProxyConnectHost(properties.find(p => p.key === "server-ip")?.value || "127.0.0.1",localIp) : localIp}:${properties.find(p => p.key === "server-port")?.value || (server.framework === "Velocity" ? "25577" : "25565")}`}
                             </Badge>}
-                            {!(storeServer??server).proxyLink && isOnline && (server.ngrokUrl || ngrokStatus?.publicUrl) && (
+                            {!(storeServer??server).proxyLink && isOnline && tunnelUrl && (
                                 <Badge
                                     variant="outline"
                                     className="gap-1.5 font-normal text-primary cursor-pointer hover:text-primary/80 transition-colors border-primary/30"
                                     onClick={handleCopyNgrokUrl}
                                 >
                                     <Link className="h-3 w-3" />
-                                    {ngrokUrlCopied ? "Copied!" : (server.ngrokUrl || ngrokStatus?.publicUrl)}
+                                    {ngrokUrlCopied ? "Copied!" : tunnelUrl}
                                 </Badge>
                             )}
                             <Badge
@@ -2308,7 +2306,7 @@ export function ServerDetailPage() {
                     </TabsList>
                 </div>
 
-                {server.framework==="Velocity" && <TabsContent value="network" className="mt-0 px-8 pt-6"><VelocityNetworkTab proxyId={server.id}/></TabsContent>}
+                {server.framework==="Velocity" && <TabsContent value="network" className="mt-0 px-8 pt-6"><VelocityNetworkTab key={server.id} proxyId={server.id}/></TabsContent>}
                 {/* Overview Tab */}
                 <TabsContent value="overview" className="mt-0 px-8 pt-6">
                     {/* Live metrics */}

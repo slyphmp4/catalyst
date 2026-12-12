@@ -137,6 +137,9 @@ test.skipIf(!live)("real Paper and Velocity boot with Catalyst-managed secure ro
   await fs.writeFile(path.join(backend.serverPath,"server.jar"),bytes);
   await fs.writeFile(path.join(backend.serverPath,"eula.txt"),"eula=true\n");
   await fs.writeFile(path.join(backend.serverPath,"server.properties"),"online-mode=true\nserver-port=25565\nview-distance=3\nsimulation-distance=3\nlevel-type=minecraft:flat\n");
+  // Legacy preferences and an expired URL must not block an offline attach.
+  backend.useNgrok=true;
+  backend.ngrokUrl="expired.invalid:12345";
   const linked=await changeVelocityNetwork(records,proxy.id,{type:"attach",backendId:backend.id},()=>false,registry);
   expect(linked.success,linked.error).toBe(true);
   const link=(await decorateNetworkRecords(records,registry)).find(s=>s.id===backend.id)?.proxyLink;
