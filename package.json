@@ -6,7 +6,7 @@
   "author": "",
   "homepage": "",
   "engines": {
-    "node": ">=20.0.0"
+    "node": "^22.22.2 || ^24.15.0 || >=26.0.0"
   },
   "scripts": {
     "typecheck:node": "tsc --noEmit -p tsconfig.node.json --composite false",
@@ -104,6 +104,7 @@
     "domexception": "npm:noop-package@1.0.0",
     "gauge": "npm:noop-package@1.0.0",
     "are-we-there-yet": "npm:noop-package@1.0.0",
-    "cross-spawn": "^7.1.1"
+    "cross-spawn": "^7.1.1",
+    "node-gyp": "13.2.0"
   }
 }
