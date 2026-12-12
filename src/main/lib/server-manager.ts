@@ -884,7 +884,7 @@ export async function updateFabricLoader(
     const launcher = await fabricLoaderService.resolve(server.version, selection);
     if (launcher.jarFile === oldJar) return { success: true };
     const runtime = { minecraft: server.version, fabricloader: launcher.loaderVersion,
-      java: server.javaPath ? undefined : String(await getRequiredJavaVersion(server.version)) };
+      java: server.javaPath ? undefined : String(await getRequiredJavaVersion(server.version)), includeLoaderLibraries: true };
     const warnings = await assertFabricModCompatibility(server.serverPath, runtime);
     if (warnings.length) throw new Error("Fabric compatibility warnings require manual review: " + warnings.join("; "));
     const writeVersion = async (expectedJar: string, jar: string) => {

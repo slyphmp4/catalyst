@@ -618,7 +618,7 @@ async function resolveFabricPlan(
   })).digest("hex");
   const selected = previewEntries.find(entry => entry.projectId === request.projectId);
   if (!selected) throw new Error("Missing selected project in dependency plan");
-  return { plan, preview: { token, selected, dependencies: previewEntries.filter(entry => entry.projectId !== request.projectId) } };
+  return { plan, preview: { token, selected, dependencies: previewEntries.filter(entry => entry.projectId !== request.projectId), warnings: [] as string[] } };
 }
 
 export async function previewFabricInstall(serverPath: string, request: ModrinthInstallRequest, runtime: FabricRuntime): Promise<FabricInstallPreview> {
@@ -626,7 +626,15 @@ export async function previewFabricInstall(serverPath: string, request: Modrinth
   if (!request.versionId || !/^[A-Za-z0-9]{1,64}$/.test(request.projectId)) throw new Error("Select an exact Fabric mod version");
   await assertServerModProject(request.projectId);
   const version = await getVersionById(request.projectId, request.versionId);
-  return (await resolveFabricPlan(serverPath, request, version, await readManifest(serverPath), runtime)).preview;
+  const entries = await readManifest(serverPath);
+  const { plan, preview } = await resolveFabricPlan(serverPath, request, version, entries, runtime);
+  const transactionDir = await createTransactionDir(serverPath);
+  try {
+    const changes: AddonChange[] = [];
+    await stageFabricPlan(serverPath, request, plan, entries, transactionDir, changes, true);
+    preview.warnings = await assertFabricModCompatibility(serverPath, runtime, changes);
+    return preview;
+  } finally { await cleanupTransaction(transactionDir, false); }
 }
 
 async function installFabricPlan(
@@ -635,6 +643,19 @@ async function installFabricPlan(
 ): Promise<ModrinthInstallEntry> {
   const { plan, preview } = await resolveFabricPlan(serverPath, request, version, entries, runtime);
   if (runtime && request.approvedPlan !== preview.token) throw new Error("Dependency plan changed or was not approved. Review the plan again.");
+  await stageFabricPlan(serverPath, request, plan, entries, transactionDir, changes);
+  if (runtime) {
+    const warnings = await assertFabricModCompatibility(serverPath, runtime, changes);
+    if (warnings.length) console.warn("Fabric compatibility warnings:", warnings);
+  }
+  const entry = entries.find(e => e.projectId === request.projectId);
+  if (!entry) throw new Error("Missing resolved root mod");
+  return entry;
+}
+
+async function stageFabricPlan(serverPath: string, request: ModrinthInstallRequest,
+  plan: Awaited<ReturnType<typeof resolveFabricPlan>>["plan"], entries: ModrinthInstallEntry[],
+  transactionDir: string, changes: AddonChange[], previewOnly = false): Promise<void> {
   // Resolve the complete graph before downloading; publish only after JAR preflight.
   for (const node of plan) {
     if (node.action === "keep") continue;
@@ -644,15 +665,8 @@ async function installFabricPlan(
       ...request, projectId: node.projectId, title: details?.title ?? node.projectId,
       slug: details?.slug, iconUrl: details?.iconUrl, versionId: node.version.id
     };
-    await installVersionWithDependencies(serverPath, item, { ...node.version, dependencies: [] }, entries, new Set(), transactionDir, changes);
+    await installVersionWithDependencies(serverPath, item, { ...node.version, dependencies: [] }, entries, new Set(), transactionDir, changes, previewOnly);
   }
-  if (runtime) {
-    const warnings = await assertFabricModCompatibility(serverPath, runtime, changes);
-    if (warnings.length) console.warn("Fabric compatibility warnings:", warnings);
-  }
-  const entry = entries.find(e => e.projectId === request.projectId);
-  if (!entry) throw new Error("Missing resolved root mod");
-  return entry;
 }
 
 async function assertServerModProject(projectId: string): Promise<void> {
@@ -667,7 +681,8 @@ async function installVersionWithDependencies(
   entries: ModrinthInstallEntry[],
   visited: Set<string>,
   transactionDir: string,
-  changes: AddonChange[]
+  changes: AddonChange[],
+  previewOnly = false
 ): Promise<ModrinthInstallEntry> {
   if (visited.has(request.projectId)) {
     const existing = entries.find((entry) => entry.projectId === request.projectId);
@@ -729,11 +744,13 @@ async function installVersionWithDependencies(
   }
 
   const installDir = resolveSafeServerPath(serverPath, getInstallFolder(request.projectType));
-  await ensureAddonDirectory(installDir);
+  if (!previewOnly) await ensureAddonDirectory(installDir);
 
   const existing = entries.find((e) => e.projectId === request.projectId);
   if (existing && existing.projectType !== request.projectType) throw new Error("Add-on type mismatch");
-  const target = getSafeInstallPath(installDir, file.filename);
+  const fileName = sanitizeDownloadFileName(file.filename);
+  if (!fileName.toLowerCase().endsWith(".jar")) throw new Error("Add-on must be a JAR file");
+  const target = { fileName, filePath: resolveSafeServerPath(serverPath, path.join(getInstallFolder(request.projectType), fileName)) };
   const staged = path.join(transactionDir, "download-" + changes.length);
   await downloadModrinthFile(file.url, staged, file.hashes, file.size);
   changes.push({

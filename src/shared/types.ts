@@ -205,6 +205,7 @@ export type ServerStatusUpdate = {
 export type ServerStats = {
   serverId: string;
   tps: number | null;
+  tpsSource?: "measured" | "estimated";
   /** JVM heap usage, when reported by the server. */
   memoryUsedMB: number | null;
   memoryMaxMB: number | null;
@@ -273,6 +274,7 @@ export type FabricInstallPreview = {
   token: string;
   selected: FabricInstallPlanEntry;
   dependencies: FabricInstallPlanEntry[];
+  warnings: string[];
 };
 
 export type ModrinthVersionOption = {

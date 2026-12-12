@@ -1784,7 +1784,8 @@ export function ServerDetailPage() {
         })
         setModrinthInstalling((prev) => ({ ...prev, [target.projectId]: false }))
         if (!result.success) {
-            setError(result.error || "Failed to install")
+            if (server.framework === "Fabric") setFabricPreviewError(result.error || "Failed to install")
+            else setError(result.error || "Failed to install")
             return
         }
         setModrinthInstallOpen(false)
@@ -2309,8 +2310,8 @@ export function ServerDetailPage() {
                         <DitherMetricTile
                             label="Tick rate"
                             value={isOnline && liveStats?.tps != null ? liveStats.tps.toFixed(1) : "-"}
-                            suffix="TPS"
-                            detail="20.0 is ideal"
+                            suffix={liveStats?.tpsSource === "estimated" ? "est. TPS" : "TPS"}
+                            detail={liveStats?.tpsSource === "estimated" ? "Estimated from tick duration" : "20.0 is ideal"}
                             data={overviewHistory.map((point) => point.tps).filter((value) => value > 0)}
                             color="green"
                             precision={1}
@@ -4130,7 +4131,8 @@ export function ServerDetailPage() {
                                     </div>)}
                                 </div>
                             )}
-                            <p className="text-xs text-muted-foreground">Downloaded JAR metadata and the resulting mod set will be checked before installation.</p>
+                            {currentFabricPreview.warnings.map((warning, index) => <p key={index} className="text-xs text-yellow-400 break-words">{warning}</p>)}
+                            <p className="text-xs text-muted-foreground">Downloaded JARs and the resulting mod set passed preflight. Compatibility is checked again before installation.</p>
                         </div>}
                     </div>}
                     <div className="mt-6 flex justify-end gap-2">
@@ -4153,7 +4155,7 @@ export function ServerDetailPage() {
                             ) : (
                                 <Download className="mr-2 h-4 w-4" />
                             )}
-                            {server.framework === "Fabric" ? (fabricPreviewBusy ? "Resolving..." : currentFabricPreview ? "Confirm installation" : "Review dependencies") : selectedModrinthVersionId === recommendedModrinthVersion?.id ? "Install recommended" : "Install selected"}
+                            {server.framework === "Fabric" ? (fabricPreviewBusy ? "Checking JARs..." : currentFabricPreview ? "Confirm installation" : "Check compatibility") : selectedModrinthVersionId === recommendedModrinthVersion?.id ? "Install recommended" : "Install selected"}
                         </Button>
                     </div>
                 </DialogContent>

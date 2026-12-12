@@ -605,7 +605,7 @@ app.whenReady().then(() => {
       if (!server || server.framework !== "Fabric" || !server.fabricLoaderVersion) throw new Error("Recognized Fabric launcher required");
       if (isRunning(id) || isBackupInProgress(id) || server.status !== "Offline") throw new Error("Stop the Fabric server before changing mods");
       if (!request || request.projectType !== "mod") throw new Error("Invalid Fabric mod request");
-      const runtime = { minecraft: server.version, fabricloader: server.fabricLoaderVersion, java: server.javaPath ? undefined : String(await getRequiredJavaVersion(server.version)) };
+      const runtime = { minecraft: server.version, fabricloader: server.fabricLoaderVersion, java: server.javaPath ? undefined : String(await getRequiredJavaVersion(server.version)), includeLoaderLibraries: true };
       return await previewFabricInstall(server.serverPath, { ...request, loader: "fabric", gameVersion: server.version }, runtime);
     } finally { release(); }
   });
@@ -621,7 +621,7 @@ app.whenReady().then(() => {
         if (isRunning(id) || isBackupInProgress(id) || server.status !== "Offline") throw new Error("Stop the Fabric server before changing mods");
         if (!request || request.projectType !== "mod" || typeof request.projectId !== "string" || !/^[A-Za-z0-9]{1,64}$/.test(request.projectId)) throw new Error("Invalid Fabric mod request");
         if (!server.fabricLoaderVersion) throw new Error("Recognized Fabric launcher required");
-        const runtime: FabricRuntime = { minecraft: server.version, fabricloader: server.fabricLoaderVersion, java: server.javaPath ? undefined : String(await getRequiredJavaVersion(server.version)) };
+        const runtime: FabricRuntime = { minecraft: server.version, fabricloader: server.fabricLoaderVersion, java: server.javaPath ? undefined : String(await getRequiredJavaVersion(server.version)), includeLoaderLibraries: true };
         request = { ...request, loader: "fabric", gameVersion: server.version };
         return await installModrinthProject(server.serverPath, request, runtime);
       }
@@ -642,7 +642,7 @@ app.whenReady().then(() => {
         if (isRunning(id) || isBackupInProgress(id) || server.status !== "Offline") throw new Error("Stop the Fabric server before changing mods");
         if (!request || request.projectType !== "mod" || typeof request.projectId !== "string" || !/^[A-Za-z0-9]{1,64}$/.test(request.projectId)) throw new Error("Invalid Fabric mod request");
         if (!server.fabricLoaderVersion) throw new Error("Recognized Fabric launcher required");
-        const runtime: FabricRuntime = { minecraft: server.version, fabricloader: server.fabricLoaderVersion, java: server.javaPath ? undefined : String(await getRequiredJavaVersion(server.version)) };
+        const runtime: FabricRuntime = { minecraft: server.version, fabricloader: server.fabricLoaderVersion, java: server.javaPath ? undefined : String(await getRequiredJavaVersion(server.version)), includeLoaderLibraries: true };
         request = { ...request, loader: "fabric", gameVersion: server.version };
         return await updateModrinthInstall(server.serverPath, request, runtime);
       }

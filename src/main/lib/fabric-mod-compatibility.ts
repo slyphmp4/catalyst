@@ -141,7 +141,7 @@ async function inspect(source: string | Buffer, origin: string, budget: Budget, 
 }
 export function verifyFabricGraph(candidates: Candidate[], runtime: { minecraft: string; fabricloader: string; java?: string }): string[] {
   const providers = new Map<string, { version: string; candidate?: Candidate }>();
-  for (const [id, value] of Object.entries(runtime)) if (value) providers.set(id, { version: value });
+  for (const [id, value] of Object.entries({ minecraft: runtime.minecraft, fabricloader: runtime.fabricloader, java: runtime.java })) if (value) providers.set(id, { version: value });
   const selected: Candidate[] = [];
   for (const candidate of candidates) {
     const mod = candidate.metadata;
@@ -170,7 +170,45 @@ export function verifyFabricGraph(candidates: Candidate[], runtime: { minecraft:
   }
   return warnings;
 }
-export type FabricRuntime = { minecraft: string; fabricloader: string; java?: string };
+export type FabricRuntime = { minecraft: string; fabricloader: string; java?: string; includeLoaderLibraries?: boolean };
+const loaderArtifacts = new Map<string, Buffer>();
+async function fetchLoaderArtifact(version: string): Promise<Buffer> {
+  if (!/^\d+(?:\.\d+){1,3}(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(version) || version.length > 64) throw new Error("Invalid Fabric Loader version");
+  const cached = loaderArtifacts.get(version);
+  if (cached) return cached;
+  const encoded = encodeURIComponent(version);
+  const url = "https://maven.fabricmc.net/net/fabricmc/fabric-loader/" + encoded + "/fabric-loader-" + encoded + ".jar";
+  const response = await fetch(url, { signal: AbortSignal.timeout(30000), redirect: "error" });
+  if (!response.ok || !response.body) throw new Error("Could not verify bundled Fabric libraries: HTTP " + response.status);
+  const reader = response.body.getReader();
+  const chunks: Buffer[] = [];
+  let size = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > 16 * 1024 * 1024) throw new Error("Fabric Loader artifact exceeds size limit");
+      chunks.push(Buffer.from(value));
+    }
+  } catch (error) {
+    await reader.cancel().catch(() => {});
+    throw error;
+  } finally { reader.releaseLock(); }
+  const bytes = Buffer.concat(chunks, size);
+  loaderArtifacts.set(version, bytes);
+  while (loaderArtifacts.size > 4) loaderArtifacts.delete(loaderArtifacts.keys().next().value!);
+  return bytes;
+}
+
+/** Inspect the official Loader artifact, including its declared nested mods (e.g. MixinExtras).
+ * Never assume a library version solely because the Loader version looks recent.
+ */
+export async function inspectLoaderLibraries(artifact: Buffer, version: string): Promise<Candidate[]> {
+  const candidates = await inspect(artifact, "Fabric Loader " + version, { bytes: 0, jars: 0, entries: 0 });
+  if (candidates[0]?.metadata.id !== "fabricloader" || candidates[0].metadata.version !== version) throw new Error("Unexpected Fabric Loader artifact metadata");
+  return candidates.slice(1);
+}
 type ProjectedChange = { previous?: string; target?: string; staged?: string };
 export async function assertFabricModCompatibility(root: string, runtime: FabricRuntime, changes: ProjectedChange[] = []): Promise<string[]> {
   const mods = resolveSafeServerPath(root, "mods");
@@ -228,6 +266,9 @@ export async function assertFabricModCompatibility(root: string, runtime: Fabric
     const inspected = await inspect(file, path.basename(change.target), budget);
     if (!inspected.length) throw new Error("Selected mod is client-only: " + path.basename(change.target));
     candidates.push(...inspected);
+  }
+  if (runtime.includeLoaderLibraries && candidates.length) {
+    candidates.unshift(...await inspectLoaderLibraries(await fetchLoaderArtifact(runtime.fabricloader), runtime.fabricloader));
   }
   return verifyFabricGraph(candidates, runtime);
 }
