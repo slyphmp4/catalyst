@@ -601,6 +601,11 @@ app.whenReady().then(() => {
       const server = await getServer(id);
       if (!server) return { success: false, error: "Server not found" };
       await assertNoPendingRestore(server.serverPath);
+      if (server.framework === "Fabric") {
+        if (isRunning(id) || isBackupInProgress(id) || server.status !== "Offline") throw new Error("Stop the Fabric server before changing mods");
+        if (!request || request.projectType !== "mod" || typeof request.projectId !== "string" || !/^[A-Za-z0-9]{1,64}$/.test(request.projectId)) throw new Error("Invalid Fabric mod request");
+        request = { ...request, loader: "fabric", gameVersion: server.version };
+      }
       return await installModrinthProject(server.serverPath, request);
     } catch (error) {
       return { success: false, error: error instanceof Error ? error.message : String(error) };
@@ -614,6 +619,11 @@ app.whenReady().then(() => {
       const server = await getServer(id);
       if (!server) return { success: false, updated: false, error: "Server not found" };
       await assertNoPendingRestore(server.serverPath);
+      if (server.framework === "Fabric") {
+        if (isRunning(id) || isBackupInProgress(id) || server.status !== "Offline") throw new Error("Stop the Fabric server before changing mods");
+        if (!request || request.projectType !== "mod" || typeof request.projectId !== "string" || !/^[A-Za-z0-9]{1,64}$/.test(request.projectId)) throw new Error("Invalid Fabric mod request");
+        request = { ...request, loader: "fabric", gameVersion: server.version };
+      }
       return await updateModrinthInstall(server.serverPath, request);
     } catch (error) {
       return { success: false, updated: false, error: error instanceof Error ? error.message : String(error) };

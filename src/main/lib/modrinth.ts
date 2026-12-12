@@ -2,6 +2,7 @@ import path from "path";
 import fs from "fs/promises";
 import crypto from "crypto";
 import { downloadModrinthFile } from "./modrinth-download";
+import { planFabricDependencies, type DependencyReference } from "./modrinth-dependency-resolver";
 
 import { resolveSafeServerPath, sanitizeDownloadFileName, assertRegularServerFile } from "./safety";
 import { assertNoPendingRestore } from "./restore-guard";
@@ -150,14 +151,11 @@ type ModrinthVersionFile = {
   };
 };
 
-type ModrinthVersionDependency = {
-  version_id?: string;
-  project_id?: string;
-  dependency_type: "required" | "optional" | "incompatible" | "embedded";
-};
+type ModrinthVersionDependency = DependencyReference;
 
 type ModrinthVersion = {
   id: string;
+  project_id?: string;
   name: string;
   version_number: string;
   version_type: "release" | "beta" | "alpha";
@@ -574,6 +572,52 @@ export async function listModrinthInstalls(
   return filtered;
 }
 
+async function installFabricPlan(
+  serverPath: string,
+  request: ModrinthInstallRequest,
+  version: ModrinthVersion,
+  entries: ModrinthInstallEntry[],
+  transactionDir: string,
+  changes: AddonChange[]
+): Promise<ModrinthInstallEntry> {
+  if (!request.gameVersion || !/^[A-Za-z0-9]{1,64}$/.test(request.projectId)) throw new Error("Invalid Fabric install context");
+  if (entries.some(e => e.projectId === request.projectId && e.projectType !== "mod")) throw new Error("Add-on type mismatch");
+  const installed = entries.filter(e => e.projectType === "mod");
+  for (const entry of installed) {
+    const file = resolveSafeServerPath(serverPath, path.join("mods", sanitizeDownloadFileName(entry.fileName)));
+    await assertRegularServerFile(file);
+  }
+  const plan = await planFabricDependencies({ projectId: request.projectId, version }, installed, request.gameVersion, {
+    list: project => fetchModrinthVersions(project, "fabric", request.gameVersion),
+    exact: async id => {
+      const response = await fetch(MODRINTH_API_BASE + "/version/" + encodeURIComponent(id), {
+        signal: AbortSignal.timeout(15000), redirect: "error", headers: { "User-Agent": "Catalyst/1.0 (Modrinth API)" }
+      });
+      if (!response.ok) throw new Error("Modrinth version lookup failed: " + response.status);
+      return await response.json() as ModrinthVersion;
+    },
+    serverAllowed: async project => {
+      const details = await fetchModrinthProject(project);
+      return details.serverSide !== "unsupported";
+    },
+  });
+  // All constraints are checked before any file downloads; reuse the existing
+  // staging and atomic add-on transaction for the complete resolved graph.
+  for (const node of plan) {
+    if (node.action === "keep") continue;
+    if (entries.some(e => e.projectId === node.projectId && e.projectType !== "mod")) throw new Error("Add-on type mismatch");
+    const details = node.projectId === request.projectId ? null : await fetchModrinthProject(node.projectId);
+    const item = node.projectId === request.projectId ? request : {
+      ...request, projectId: node.projectId, title: details?.title ?? node.projectId,
+      slug: details?.slug, iconUrl: details?.iconUrl, versionId: node.version.id
+    };
+    await installVersionWithDependencies(serverPath, item, { ...node.version, dependencies: [] }, entries, new Set(), transactionDir, changes);
+  }
+  const entry = entries.find(e => e.projectId === request.projectId);
+  if (!entry) throw new Error("Missing resolved root mod");
+  return entry;
+}
+
 async function installVersionWithDependencies(
   serverPath: string,
   request: ModrinthInstallRequest,
@@ -692,7 +736,9 @@ export async function installModrinthProject(
       : await getLatestVersion(request.projectId, request.loader, request.gameVersion);
     const entries = await readManifest(serverPath);
     const changes: AddonChange[] = [];
-    const entry = await installVersionWithDependencies(serverPath, request, version, entries, new Set(), transactionDir, changes);
+    const entry = request.projectType === "mod" && request.loader === "fabric"
+      ? await installFabricPlan(serverPath, request, version, entries, transactionDir, changes)
+      : await installVersionWithDependencies(serverPath, request, version, entries, new Set(), transactionDir, changes);
     preserve = true;
     await commitAddonChanges(changes, transactionDir, () => writeManifest(serverPath, entries));
     preserve = false;
@@ -734,15 +780,10 @@ export async function updateModrinthInstall(
     }
 
     const changes: AddonChange[] = [];
-    const entry = await installVersionWithDependencies(
-      serverPath,
-      { ...request, loader: request.loader ?? existing.loader, gameVersion: request.gameVersion ?? existing.gameVersion, projectType: existing.projectType, title: existing.title, slug: existing.slug, iconUrl: existing.iconUrl },
-      version,
-      entries,
-      new Set(),
-      transactionDir,
-      changes
-    );
+    const effectiveRequest = { ...request, loader: request.loader ?? existing.loader, gameVersion: request.gameVersion ?? existing.gameVersion, projectType: existing.projectType, title: existing.title, slug: existing.slug, iconUrl: existing.iconUrl };
+    const entry = effectiveRequest.projectType === "mod" && effectiveRequest.loader === "fabric"
+      ? await installFabricPlan(serverPath, effectiveRequest, version, entries, transactionDir, changes)
+      : await installVersionWithDependencies(serverPath, effectiveRequest, version, entries, new Set(), transactionDir, changes);
     preserve = true;
     await commitAddonChanges(changes, transactionDir, () => writeManifest(serverPath, entries));
     preserve = false;
