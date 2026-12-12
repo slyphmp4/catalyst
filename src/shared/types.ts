@@ -267,9 +267,12 @@ export type ModrinthInstallRequest = {
   iconUrl?: string;
 };
 
+export type FabricInstallPlanEntry = { projectId: string; versionId: string; title: string; versionNumber: string; action: "install" | "replace" | "keep" };
+
 export type FabricInstallPreview = {
   token: string;
-  entries: { projectId: string; versionId: string; title: string; versionNumber: string; action: "install" | "replace" | "keep" }[];
+  selected: FabricInstallPlanEntry;
+  dependencies: FabricInstallPlanEntry[];
 };
 
 export type ModrinthVersionOption = {

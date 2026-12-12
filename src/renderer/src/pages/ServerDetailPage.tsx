@@ -42,6 +42,7 @@ import {
 import { Spinner } from "@/components/ui/spinner"
 import { DitherMetricTile } from "@/components/DitherMetricTile"
 import { formatBytes } from "@/utils/format-bytes"
+import { supportsServer, serverEnvironmentLabel } from "@shared/modrinth-server-policy"
 import {
     Tooltip,
     TooltipContent,
@@ -1750,7 +1751,7 @@ export function ServerDetailPage() {
                 offset: page * 20,
                 sort: modrinthSort,
             })
-            setModrinthResults(result.hits)
+            setModrinthResults(result.hits.filter(hit => modrinthContext.projectType !== "mod" || supportsServer(hit.serverSide)))
             setModrinthTotalHits(result.totalHits)
         } catch (err) {
             const msg = err instanceof Error ? err.message : "Search failed"
@@ -2765,9 +2766,7 @@ export function ServerDetailPage() {
                                                                 <Badge variant="outline" className="flex items-center gap-1.5 border-border bg-muted text-muted-foreground hover:bg-muted/80 px-2 py-0.5 font-normal">
                                                                     <Globe className="h-3 w-3" />
                                                                     <span>
-                                                                        {hit.clientSide === 'required' && hit.serverSide === 'required' ? 'Client & Server' :
-                                                                         hit.clientSide === 'required' ? 'Client' :
-                                                                         hit.serverSide === 'required' ? 'Server' : 'Client or Server'}
+                                                                        {serverEnvironmentLabel(hit.clientSide, hit.serverSide)}
                                                                     </span>
                                                                 </Badge>
                                                             )}
@@ -4117,13 +4116,20 @@ export function ServerDetailPage() {
                         {server.status !== "Offline" && <p className="text-sm text-muted-foreground">Stop the server to install or change mods.</p>}
                         {fabricPreviewError && <Alert variant="destructive"><AlertDescription>{fabricPreviewError}</AlertDescription></Alert>}
                         {currentFabricPreview && <div className="rounded-lg border border-border p-3 space-y-2">
-                            <p className="text-sm font-medium">Dependency plan</p>
-                            <div className="max-h-40 overflow-auto space-y-1">
-                                {currentFabricPreview.entries.map(item => <div key={item.projectId} className="flex items-center justify-between gap-2 text-xs">
-                                    <span className="min-w-0 break-words">{item.title} · {item.versionNumber}</span>
-                                    <Badge variant="outline">{item.action}</Badge>
-                                </div>)}
+                            <div className="flex items-center justify-between gap-2">
+                                <p className="text-sm font-medium">Required dependencies</p>
+                                <Badge variant="outline">{currentFabricPreview.dependencies.length}</Badge>
                             </div>
+                            {currentFabricPreview.dependencies.length === 0 ? (
+                                <p className="text-xs text-muted-foreground">No additional dependencies required.</p>
+                            ) : (
+                                <div className="max-h-40 overflow-auto space-y-2">
+                                    {currentFabricPreview.dependencies.map(item => <div key={item.projectId} className="flex items-center justify-between gap-2 text-xs">
+                                        <span className="min-w-0 break-words">{item.title} · {item.versionNumber}</span>
+                                        <Badge variant="outline">{item.action === "keep" ? "Already installed" : item.action === "replace" ? "Replace" : "Install"}</Badge>
+                                    </div>)}
+                                </div>
+                            )}
                             <p className="text-xs text-muted-foreground">Downloaded JAR metadata and the resulting mod set will be checked before installation.</p>
                         </div>}
                     </div>}

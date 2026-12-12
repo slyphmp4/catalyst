@@ -4,7 +4,8 @@ import crypto from "crypto";
 import { downloadModrinthFile } from "./modrinth-download";
 import { planFabricDependencies, type DependencyReference } from "./modrinth-dependency-resolver";
 import { assertFabricModCompatibility, type FabricRuntime } from "./fabric-mod-compatibility";
-import type { FabricInstallPreview } from "@shared/types";
+import type { FabricInstallPreview, FabricInstallPlanEntry } from "@shared/types";
+import { supportsServer } from "@shared/modrinth-server-policy";
 
 import { resolveSafeServerPath, sanitizeDownloadFileName, assertRegularServerFile } from "./safety";
 import { assertNoPendingRestore } from "./restore-guard";
@@ -419,6 +420,7 @@ function buildFacets(
 ): string {
   const facets: string[][] = [];
   facets.push([`project_type:${params.projectType}`]);
+  if (params.projectType === "mod") facets.push(["server_side:required", "server_side:optional"]);
   if (params.gameVersion && options?.includeVersion !== false) {
     facets.push([`versions:${params.gameVersion}`]);
   }
@@ -483,7 +485,7 @@ export async function searchModrinthProjects(
     data = await trySearch(buildFacets(params));
   } catch (err) {
     const message = err instanceof Error ? err.message : "";
-    if (message.includes("400")) {
+    if (params.projectType !== "mod" && message.includes("400")) {
       try {
         data = await trySearch(buildFacets(params, { includeLoader: false }));
       } catch (innerErr) {
@@ -502,7 +504,7 @@ export async function searchModrinthProjects(
   }
 
   return {
-    hits: data.hits.map((hit) => ({
+    hits: data.hits.filter(hit => params.projectType !== "mod" || supportsServer(hit.server_side)).map((hit) => ({
       projectId: hit.project_id,
       slug: hit.slug,
       title: hit.title,
@@ -600,10 +602,10 @@ async function resolveFabricPlan(
     },
     serverAllowed: async project => {
       const details = await fetchModrinthProject(project);
-      return details.serverSide !== "unsupported";
+      return supportsServer(details.serverSide);
     },
   });
-  const previewEntries: FabricInstallPreview["entries"] = [];
+  const previewEntries: FabricInstallPlanEntry[] = [];
   for (const node of plan) {
     const detail = await fetchModrinthProject(node.projectId);
     previewEntries.push({ projectId: node.projectId, versionId: node.version.id, title: detail.title, versionNumber: node.version.version_number, action: node.action });
@@ -614,12 +616,15 @@ async function resolveFabricPlan(
     installed: entries.map(e => [e.projectId,e.versionId,e.fileName]).sort((a,b) => a[0].localeCompare(b[0])),
     plan: plan.map(n => [n.projectId,n.version.id,n.action,n.version.files.map(f => [f.filename,f.hashes?.sha1,f.hashes?.sha512,f.size,f.url,f.primary])]),
   })).digest("hex");
-  return { plan, preview: { token, entries: previewEntries } };
+  const selected = previewEntries.find(entry => entry.projectId === request.projectId);
+  if (!selected) throw new Error("Missing selected project in dependency plan");
+  return { plan, preview: { token, selected, dependencies: previewEntries.filter(entry => entry.projectId !== request.projectId) } };
 }
 
 export async function previewFabricInstall(serverPath: string, request: ModrinthInstallRequest, runtime: FabricRuntime): Promise<FabricInstallPreview> {
   await assertNoPendingRestore(serverPath);
   if (!request.versionId || !/^[A-Za-z0-9]{1,64}$/.test(request.projectId)) throw new Error("Select an exact Fabric mod version");
+  await assertServerModProject(request.projectId);
   const version = await getVersionById(request.projectId, request.versionId);
   return (await resolveFabricPlan(serverPath, request, version, await readManifest(serverPath), runtime)).preview;
 }
@@ -650,6 +655,11 @@ async function installFabricPlan(
   return entry;
 }
 
+async function assertServerModProject(projectId: string): Promise<void> {
+  const detail = await fetchModrinthProject(projectId);
+  if (!supportsServer(detail.serverSide)) throw new Error("Server support is not confirmed for mod: " + detail.title);
+}
+
 async function installVersionWithDependencies(
   serverPath: string,
   request: ModrinthInstallRequest,
@@ -665,6 +675,7 @@ async function installVersionWithDependencies(
     throw new Error(`Circular Modrinth dependency detected for ${request.projectId}`);
   }
   visited.add(request.projectId);
+  if (request.projectType === "mod") await assertServerModProject(request.projectId);
 
   const requiredDependencies = (version.dependencies ?? []).filter(
     (dependency) => dependency.dependency_type === "required" && dependency.project_id
@@ -672,6 +683,7 @@ async function installVersionWithDependencies(
 
   for (const dependency of requiredDependencies) {
     const dependencyProjectId = dependency.project_id!;
+    if (request.projectType === "mod") await assertServerModProject(dependencyProjectId);
     const alreadyInstalled = entries.find((entry) => entry.projectId === dependencyProjectId);
     if (alreadyInstalled) {
       if (alreadyInstalled.projectType !== request.projectType ||
@@ -763,6 +775,7 @@ export async function installModrinthProject(
   let transactionDir: string | undefined;
   let preserve = false;
   try {
+    if (request.projectType === "mod") await assertServerModProject(request.projectId);
     transactionDir = await createTransactionDir(serverPath);
     const version = request.versionId
       ? await getVersionById(request.projectId, request.versionId, request.loader, request.gameVersion)
@@ -803,6 +816,7 @@ export async function updateModrinthInstall(
       return { success: false, updated: false, error: "Not installed" };
     }
 
+    if (existing.projectType === "mod") await assertServerModProject(existing.projectId);
     const version = runtime && request.versionId
       ? await getVersionById(request.projectId, request.versionId)
       : await getLatestVersion(request.projectId, request.loader ?? existing.loader, request.gameVersion ?? existing.gameVersion);
