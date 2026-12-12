@@ -5,8 +5,9 @@ import { BrowserWindow } from "electron";
 import { spawn, ChildProcess } from "child_process";
 import { getProcessMemoryMB } from "./process-memory";
 import { createTpsParser, supportsTickQuery } from "./tps-parser";
+import { isMinecraftReadyLine, createTickProbe, STARTUP_WARNING_MS, GRACEFUL_STOP_TIMEOUT_MS, FORCE_STOP_CONFIRM_MS } from "./startup-policy";
 import { ConsoleLine, ServerStats, ServerStatusUpdate } from "@shared/types";
-import { getServer, getServers, getServerProperties, updateServerStatus, updateServerSettings, installCatalystPlugin } from "./server-manager";
+import { getServer, getServers, getServerProperties, updateServerStatus, installCatalystPlugin } from "./server-manager";
 import { getRequiredJavaVersion, ensureJavaInstalled, getJavaHome } from "./java-manager";
 import { startNgrokTunnel, isNgrokEnabled, isAuthtokenConfigured } from "./ngrok-manager";
 import {
@@ -21,7 +22,11 @@ const serverSaveTimers = new Map<string, ReturnType<typeof setInterval>>();
 const serverStatsData = new Map<string, ServerStats>();
 const serverReady = new Map<string, boolean>();
 const serverLogs = new Map<string, ConsoleLine[]>();
-const serverRestarting = new Map<string, boolean>(); // Track if server is restarting
+const pendingStarts = new Map<string, { cancelled: boolean }>();
+const stoppingServers = new Map<string, Promise<{ success: boolean; error?: string }>>();
+const startupWarnings = new Map<string, ReturnType<typeof setTimeout>>();
+const statusWrites = new Map<string, Promise<void>>();
+const tickProbes = new Map<string, ReturnType<typeof createTickProbe>>();
 const MAX_LOG_LINES = 500;
 const ANSI_ESCAPE_PATTERN = /\x1b\[[0-9;]*[A-Za-z]/g;
 
@@ -58,11 +63,9 @@ const IN_SERVER_STATS_FRAMEWORKS = new Set(["Paper", "Purpur"]);
 const STATS_POLL_INTERVAL_MS = 10000;
 
 function writeServerCommand(child: ChildProcess, command: string): boolean {
-  if (!child.stdin || child.stdin.destroyed) {
-    return false;
-  }
-  child.stdin.write(`${command}\n`);
-  return true;
+  if (!child.stdin || child.stdin.destroyed || !child.stdin.writable) return false;
+  try { child.stdin.write(`${command}\n`); return true; }
+  catch { return false; }
 }
 
 function stripAnsi(text: string): string {
@@ -147,6 +150,24 @@ function sendStatusUpdate(mainWindow: BrowserWindow, update: ServerStatusUpdate)
   mainWindow.webContents.send("serverStatus", update);
 }
 
+function publishStatus(serverId: string, status: ServerStatusUpdate["status"], mainWindow?: BrowserWindow, players?: string): Promise<void> {
+  const previous = statusWrites.get(serverId) ?? Promise.resolve();
+  const next = previous.catch(() => {}).then(async () => {
+    try { await updateServerStatus(serverId, status, players); }
+    catch (error) { console.error("Could not persist server status:", error); }
+    if (mainWindow) sendStatusUpdate(mainWindow, { serverId, status, players });
+  });
+  statusWrites.set(serverId, next);
+  void next.finally(() => { if (statusWrites.get(serverId) === next) statusWrites.delete(serverId); });
+  return next;
+}
+
+function clearStartupWarning(serverId: string) {
+  const timer = startupWarnings.get(serverId);
+  if (timer) clearTimeout(timer);
+  startupWarnings.delete(serverId);
+}
+
 function sendStats(mainWindow: BrowserWindow, stats: ServerStats) {
   if (mainWindow.isDestroyed()) return;
   mainWindow.webContents.send("serverStats", stats);
@@ -158,26 +179,11 @@ function parseStatsFromLine(serverId: string, line: string, mainWindow: BrowserW
 
   const normalizedLine = stripAnsi(line);
 
-  // Detect server fully loaded: "Done (X.XXXs)! For help, type "help""
-  if (/Done \(\d+\.\d+s\)/.test(normalizedLine)) {
-    const wasReady = serverReady.get(serverId);
+  if (isMinecraftReadyLine(normalizedLine) && !serverReady.get(serverId) && !stoppingServers.has(serverId)) {
     serverReady.set(serverId, true);
-    if (!wasReady) {
-      updateServerStatus(serverId, "Online", `${stats.playerCount}/${stats.maxPlayers}`).catch(() => {});
-      sendStatusUpdate(mainWindow, {
-        serverId,
-        status: "Online",
-        players: `${stats.playerCount}/${stats.maxPlayers}`,
-      });
-    }
-  }
-
-  // Detect server restart command issued (for auto-restart on exit)
-  // Pattern: "Server is restarting" or "[RestartCommand]" or "Startup script...does not exist"
-  if (/Server is restarting/i.test(normalizedLine) || 
-      /\[RestartCommand\]/i.test(normalizedLine) ||
-      /Startup script.*does not exist/i.test(normalizedLine)) {
-    serverRestarting.set(serverId, true);
+    clearStartupWarning(serverId);
+    void publishStatus(serverId, "Online", mainWindow, stats.playerCount + "/" + stats.maxPlayers);
+    startWorldSaveTimer(serverId);
   }
 
   const signal = parsePlayerSignal(normalizedLine);
@@ -189,7 +195,8 @@ function parseStatsFromLine(serverId: string, line: string, mainWindow: BrowserW
   }
 
   const sample = tpsParsers.get(serverId)?.(normalizedLine);
-  if (sample) {
+  if (sample && serverReady.get(serverId) && !stoppingServers.has(serverId)) {
+    if (sample.source === "estimated") tickProbes.get(serverId)?.acknowledge();
     stats.tps = sample.value;
     stats.tpsSource = sample.source;
     sendStats(mainWindow, { ...stats });
@@ -241,6 +248,7 @@ function startStatsPolling(
 ): void {
   serverReady.set(serverId, false);
   tpsParsers.set(serverId, createTpsParser());
+  tickProbes.set(serverId, createTickProbe());
 
   serverStatsData.set(serverId, {
     serverId,
@@ -274,14 +282,16 @@ function startStatsPolling(
   const poll = () => {
     const stats = serverStatsData.get(serverId);
     const child = runningServers.get(serverId);
-    if (!stats || !child) return;
-    if (serverReady.get(serverId) && child.stdin && !child.stdin.destroyed) {
+    if (!stats || !child || stoppingServers.has(serverId)) return;
+    if (serverReady.get(serverId) && child.stdin && !child.stdin.destroyed && !child.stdin.writableNeedDrain) {
       internalPollUntil.set(serverId, Date.now() + 12000);
       writeServerCommand(child, "list");
       if (supportsInServerStats(framework)) {
         writeServerCommand(child, pollNumber++ % 2 === 0 ? "tps" : "spark tps");
       }
-      if (supportsTickQuery(version)) writeServerCommand(child, "tick query");
+      const probe = tickProbes.get(serverId);
+      if (supportsTickQuery(version) && probe?.shouldSend(Date.now())) writeServerCommand(child, "tick query");
+      if (probe?.isDisabled() && stats.tpsSource === "estimated") { stats.tps = null; delete stats.tpsSource; }
     }
     sendStats(mainWindow, { ...stats });
     void pollMemory();
@@ -301,13 +311,15 @@ function stopStatsPolling(serverId: string): void {
   internalPollUntil.delete(serverId);
   userStatsBypassUntil.delete(serverId);
   tpsParsers.delete(serverId);
+  tickProbes.delete(serverId);
+  clearStartupWarning(serverId);
 }
 
 function startWorldSaveTimer(serverId: string): void {
   stopWorldSaveTimer(serverId);
   const timer = setInterval(() => {
     const child = runningServers.get(serverId);
-    if (!child) return;
+    if (!child || !serverReady.get(serverId) || stoppingServers.has(serverId)) return;
     writeServerCommand(child, SAVE_ALL_FLUSH_COMMAND);
   }, WORLD_SAVE_INTERVAL_MS);
   serverSaveTimers.set(serverId, timer);
@@ -324,7 +336,7 @@ function stopWorldSaveTimer(serverId: string): void {
 export async function refreshServerStatuses(mainWindow: BrowserWindow): Promise<void> {
   const servers = await getServers();
   for (const server of servers) {
-    if ((server.status === "Starting" || server.status === "Online" || server.status === "Stopping") && !runningServers.has(server.id)) {
+    if ((server.status === "Starting" || server.status === "Online" || server.status === "Stopping") && !runningServers.has(server.id) && !pendingStarts.has(server.id) && !stoppingServers.has(server.id)) {
       await updateServerStatus(server.id, "Offline", "0/20");
       sendStatusUpdate(mainWindow, { serverId: server.id, status: "Offline", players: "0/20" });
     }
@@ -335,17 +347,23 @@ export async function startServer(
   serverId: string,
   mainWindow: BrowserWindow
 ): Promise<{ success: boolean; error?: string }> {
-  if (runningServers.has(serverId)) {
-    return { success: false, error: "Server is already running" };
+  if (runningServers.has(serverId) || pendingStarts.has(serverId) || stoppingServers.has(serverId)) {
+    return { success: false, error: "Server is already running or changing state" };
   }
 
   const release = acquireServerLifecycleLock(serverId);
   if (!release) return { success: false, error: "Server startup or restore is already in progress" };
-
+  const startup = { cancelled: false };
+  pendingStarts.set(serverId, startup);
+  let startingPublished = false;
   try {
     const server = await getServer(serverId);
     if (!server) return { success: false, error: "Server not found" };
     await assertNoPendingRestore(server.serverPath);
+    if (startup.cancelled) throw new Error("Startup cancelled");
+    startingPublished = true;
+    await publishStatus(serverId, "Starting", mainWindow);
+    if (startup.cancelled) throw new Error("Startup cancelled");
     const args = buildJavaArgs(server.ramMB, server.jarFile || "server.jar");
     
     let javaExecutable = server.javaPath;
@@ -365,6 +383,7 @@ export async function startServer(
         sendConsoleLine(mainWindow, serverId, `Using custom Java path: ${javaExecutable}`, "system");
     }
 
+    if (startup.cancelled) throw new Error("Startup cancelled");
     // Ensure CatalystAnalytics plugin is installed if analytics is enabled
     if (server.analyticsEnabled && supportsInServerStats(server.framework)) {
       try {
@@ -386,6 +405,7 @@ export async function startServer(
       spawnEnv.JAVA_HOME = getJavaHome(javaExecutable);
     }
 
+    if (startup.cancelled) throw new Error("Startup cancelled");
     const child = spawn(javaExecutable || "java", args, {
       cwd: server.serverPath,
       stdio: ["pipe", "pipe", "pipe"],
@@ -393,12 +413,16 @@ export async function startServer(
     });
 
     runningServers.set(serverId, child);
-    startWorldSaveTimer(serverId);
-
     sendConsoleLine(mainWindow, serverId, "Starting server...", "system");
-    await updateServerStatus(serverId, "Starting");
-    sendStatusUpdate(mainWindow, { serverId, status: "Starting" });
     startStatsPolling(serverId, mainWindow, server.ramMB, server.framework, server.version);
+    startupWarnings.set(serverId, setTimeout(() => {
+      if (runningServers.get(serverId) === child && !serverReady.get(serverId) && !stoppingServers.has(serverId)) {
+        sendConsoleLine(mainWindow, serverId, "Startup has not completed after 2 minutes. Check the last server log lines. You can stop this startup without deleting the server.", "system");
+      }
+    }, STARTUP_WARNING_MS));
+    child.stdin?.on("error", err => {
+      if (!stoppingServers.has(serverId)) sendConsoleLine(mainWindow, serverId, "Server command pipe: " + err.message, "stderr");
+    });
 
     // Line-buffered stdout
     let stdoutBuffer = "";
@@ -409,7 +433,7 @@ export async function startServer(
       for (const line of lines) {
         if (line.trim()) {
           const cleanedLine = stripAnsi(line);
-          parseStatsFromLine(serverId, cleanedLine, mainWindow);
+          if (runningServers.get(serverId) === child && !stoppingServers.has(serverId)) parseStatsFromLine(serverId, cleanedLine, mainWindow);
           // Filter out internal stats polling output
           if (!isStatsLine(serverId, cleanedLine)) {
             sendConsoleLine(mainWindow, serverId, line, "stdout");
@@ -426,104 +450,33 @@ export async function startServer(
       stderrBuffer = lines.pop() || "";
       for (const line of lines) {
         if (line.trim()) {
-          sendConsoleLine(mainWindow, serverId, line, "stderr");
+          if (runningServers.get(serverId) === child && !stoppingServers.has(serverId)) parseStatsFromLine(serverId, stripAnsi(line), mainWindow);
+          if (!isStatsLine(serverId, stripAnsi(line))) sendConsoleLine(mainWindow, serverId, line, "stderr");
         }
       }
     });
 
-    child.on("close", async (code) => {
+    child.once("close", (code, signal) => {
+      if (runningServers.get(serverId) !== child) return;
       runningServers.delete(serverId);
       stopStatsPolling(serverId);
       stopWorldSaveTimer(serverId);
-      
-      // Check if server was restarting (in-game /restart command)
-      const wasRestarting = serverRestarting.get(serverId) || false;
-      serverRestarting.delete(serverId);
-      
-      if (!mainWindow.isDestroyed()) {
-        sendConsoleLine(
-          mainWindow,
-          serverId,
-          `Server process exited with code ${code}`,
-          "system"
-        );
-      }
-      
-      // If server was restarting, auto-restart it
-      if (wasRestarting) {
-        if (!mainWindow.isDestroyed()) {
-          sendConsoleLine(
-            mainWindow,
-            serverId,
-            "Detected restart command, restarting server...",
-            "system"
-          );
-        }
-        
-        // Wait a moment for cleanup
-        await new Promise(resolve => setTimeout(resolve, 2000));
-        
-        // Restart the server - call startServer which will get fresh server data
-        const restartResult = await startServer(serverId, mainWindow);
-        if (!restartResult.success && !mainWindow.isDestroyed()) {
-          sendConsoleLine(
-            mainWindow,
-            serverId,
-            `Failed to restart server: ${restartResult.error}`,
-            "stderr"
-          );
-          await updateServerStatus(serverId, "Offline", "0/20");
-          sendStatusUpdate(mainWindow, { serverId, status: "Offline", players: "0/20" });
-          return;
-        }
-        
-        // Check if ngrok is enabled globally and restart tunnel
-        const ngrokEnabled = await isNgrokEnabled();
-        const hasToken = await isAuthtokenConfigured();
-        
-        if (ngrokEnabled && hasToken) {
-          // Get the server port from properties
-          const properties = await getServerProperties(server.serverPath);
-          const portProp = properties.find(p => p.key === "server-port");
-          const port = portProp ? parseInt(portProp.value, 10) : 25565;
-          
-          const ngrokResult = await startNgrokTunnel(mainWindow, serverId, port);
-          if (ngrokResult.success && ngrokResult.publicUrl && !mainWindow.isDestroyed()) {
-            mainWindow.webContents.send("ngrokUrlChanged", {
-              serverId,
-              publicUrl: ngrokResult.publicUrl,
-              port,
-              protocol: "tcp"
-            });
-          }
-        }
-        return;
-      }
-      
-      await updateServerStatus(serverId, "Offline", "0/20");
-      if (!mainWindow.isDestroyed()) {
-        sendStatusUpdate(mainWindow, { serverId, status: "Offline", players: "0/20" });
-      }
+      // Log messages from mods are not permission to automatically restart a JVM.
+      sendConsoleLine(mainWindow, serverId, "Server process exited with code " + code + (signal ? " (" + signal + ")" : ""), "system");
+      void publishStatus(serverId, "Offline", mainWindow, "0/20");
     });
-
-    child.on("error", async (err) => {
-      runningServers.delete(serverId);
-      stopStatsPolling(serverId);
-      stopWorldSaveTimer(serverId);
-      if (!mainWindow.isDestroyed()) {
-        sendConsoleLine(mainWindow, serverId, `Error: ${err.message}`, "stderr");
-      }
-      await updateServerStatus(serverId, "Offline", "0/20");
-      if (!mainWindow.isDestroyed()) {
-        sendStatusUpdate(mainWindow, { serverId, status: "Offline", players: "0/20" });
-      }
+    child.on("error", (err) => {
+      sendConsoleLine(mainWindow, serverId, "Error: " + err.message, "stderr");
+      // A failed spawn also emits close. Do not declare a live process stopped on an error.
     });
 
     return { success: true };
   } catch (err) {
     const msg = err instanceof Error ? err.message : "Unknown error";
+    if (startingPublished && !runningServers.has(serverId)) await publishStatus(serverId, "Offline", mainWindow, "0/20");
     return { success: false, error: msg };
   } finally {
+    pendingStarts.delete(serverId);
     release();
   }
 }
@@ -532,60 +485,52 @@ export async function stopServer(
   serverId: string,
   mainWindow?: BrowserWindow
 ): Promise<{ success: boolean; error?: string }> {
+  const existing = stoppingServers.get(serverId);
+  if (existing) return existing;
+  const startup = pendingStarts.get(serverId);
+  if (startup) startup.cancelled = true;
   const child = runningServers.get(serverId);
   if (!child) {
-    await updateServerStatus(serverId, "Offline", "0/20");
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      sendStatusUpdate(mainWindow, { serverId, status: "Offline", players: "0/20" });
-    }
+    await publishStatus(serverId, "Offline", mainWindow, "0/20");
     return { success: true };
   }
 
-  await updateServerStatus(serverId, "Stopping");
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    sendStatusUpdate(mainWindow, { serverId, status: "Stopping" });
-  }
-
-  return new Promise((resolve) => {
+  const wasReady = serverReady.get(serverId) === true;
+  stopStatsPolling(serverId);
+  stopWorldSaveTimer(serverId);
+  const operation = new Promise<{ success: boolean; error?: string }>(resolve => {
     let settled = false;
-    let timeout: ReturnType<typeof setTimeout>;
-
-    const finishStopped = async () => {
+    let graceful: ReturnType<typeof setTimeout> | undefined;
+    let forced: ReturnType<typeof setTimeout> | undefined;
+    const finish = (result: { success: boolean; error?: string }) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timeout);
-      runningServers.delete(serverId);
-      stopStatsPolling(serverId);
-      stopWorldSaveTimer(serverId);
-      // Clear the ngrok URL from server record when server stops
-      await updateServerSettings(serverId, { ngrokUrl: undefined }).catch(() => {});
-      await updateServerStatus(serverId, "Offline", "0/20");
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        sendStatusUpdate(mainWindow, { serverId, status: "Offline", players: "0/20" });
-      }
-      resolve({ success: true });
+      if (graceful) clearTimeout(graceful);
+      if (forced) clearTimeout(forced);
+      child.off("close", onClose);
+      resolve(result);
     };
-
     const onClose = () => {
-      finishStopped();
+      // The startup close handler owns removal and the Offline transition.
+      void (statusWrites.get(serverId) ?? Promise.resolve()).finally(() => finish({ success: true }));
     };
-
-    stopWorldSaveTimer(serverId);
-
-    // Flush world data, then send the graceful stop command.
-    for (const command of buildGracefulStopCommands()) {
-      writeServerCommand(child, command);
-    }
-
-    timeout = setTimeout(() => {
-      child.kill("SIGKILL");
-      // Clear the ngrok URL from server record when server stops
-      updateServerSettings(serverId, { ngrokUrl: undefined }).catch(() => {});
-      setTimeout(finishStopped, 1500);
-    }, 15000);
-
     child.once("close", onClose);
+    void publishStatus(serverId, "Stopping", mainWindow);
+    for (const command of buildGracefulStopCommands(wasReady)) writeServerCommand(child, command);
+    graceful = setTimeout(() => {
+      if (mainWindow) sendConsoleLine(mainWindow, serverId, "Graceful stop timed out; terminating this Java process.", "system");
+      try { child.kill("SIGKILL"); } catch (error) { console.error("Could not terminate Java:", error); }
+      forced = setTimeout(() => {
+        if (runningServers.get(serverId) !== child) { onClose(); return; }
+        // Never allow deletion/restart while the JVM might still be alive.
+        void publishStatus(serverId, wasReady ? "Online" : "Starting", mainWindow);
+        finish({ success: false, error: "Java process did not exit. Retry Stop or terminate its PID in Task Manager; do not delete the server files." });
+      }, FORCE_STOP_CONFIRM_MS);
+    }, GRACEFUL_STOP_TIMEOUT_MS);
   });
+  stoppingServers.set(serverId, operation);
+  try { return await operation; }
+  finally { if (stoppingServers.get(serverId) === operation) stoppingServers.delete(serverId); }
 }
 
 export function sendCommand(serverId: string, command: string): void {
@@ -599,15 +544,15 @@ export function sendCommand(serverId: string, command: string): void {
 }
 
 export function isRunning(serverId: string): boolean {
-  return runningServers.has(serverId);
+  return runningServers.has(serverId) || pendingStarts.has(serverId) || stoppingServers.has(serverId);
 }
 
 export function getRunningServerCount(): number {
-  return runningServers.size;
+  return new Set([...runningServers.keys(), ...pendingStarts.keys()]).size;
 }
 
 export async function stopAllServers(): Promise<void> {
-  const stopPromises = Array.from(runningServers.keys()).map((id) => stopServer(id));
+  const stopPromises = Array.from(new Set([...runningServers.keys(), ...pendingStarts.keys()])).map((id) => stopServer(id));
   await Promise.all(stopPromises);
 }
 
@@ -620,8 +565,8 @@ export async function restartServer(
   mainWindow: BrowserWindow
 ): Promise<{ success: boolean; error?: string }> {
   // Check if server is running
-  if (!runningServers.has(serverId)) {
-    return { success: false, error: "Server is not running" };
+  if (!runningServers.has(serverId) || stoppingServers.has(serverId)) {
+    return { success: false, error: "Server is not running or is stopping" };
   }
 
   // Send restart message to console

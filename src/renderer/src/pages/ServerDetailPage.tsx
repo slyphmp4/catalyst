@@ -1028,7 +1028,7 @@ export function ServerDetailPage() {
         return t
     }, [])
 
-    const currentStatus = storeServer?.status ?? server?.status ?? "Offline"
+    const currentStatus = stopping ? "Stopping" : (storeServer?.status ?? server?.status ?? "Offline")
     const isStarting = currentStatus === "Starting"
     const isOnline = currentStatus === "Online"
     const isStopping = currentStatus === "Stopping"
@@ -1340,10 +1340,11 @@ export function ServerDetailPage() {
         setStarting(true)
         setError(null)
         setServer((prev) => prev ? { ...prev, status: "Starting" } : prev)
+        useServerStore.getState().applyStatus({ serverId: id, status: "Starting" })
         const result = await window.context.startServer(id)
         if (!result.success) {
-            setError(result.error || "Failed to start server")
-            setServer((prev) => prev ? { ...prev, status: "Offline" } : prev)
+            if (result.error !== "Startup cancelled") setError(result.error || "Failed to start server")
+            await refreshServers()
         } else if (withNgrok) {
             // Start ngrok tunnel after server starts
             const port = properties.find(p => p.key === "server-port")?.value || "25565"
@@ -1476,6 +1477,7 @@ export function ServerDetailPage() {
         setError(null)
         setStats(null)
         setServer((prev) => prev ? { ...prev, status: "Stopping", players: getOfflinePlayersString(prev.players) } : prev)
+        useServerStore.getState().applyStatus({ serverId: id, status: "Stopping" })
         const result = await window.context.stopServer(id)
         if (!result.success) {
             setError(result.error || "Failed to stop server")
@@ -2205,10 +2207,15 @@ export function ServerDetailPage() {
                                         </Button>
                                     </>
                                 ) : isStarting ? (
-                                    <Button variant="outline" size="sm" disabled>
-                                        <Spinner className="mr-1.5 h-3.5 w-3.5" />
-                                        Starting...
-                                    </Button>
+                                    <>
+                                        <Button variant="outline" size="sm" disabled>
+                                            <Spinner className="mr-1.5 h-3.5 w-3.5" />
+                                            Starting...
+                                        </Button>
+                                        <Button variant="destructive" size="sm" onClick={handleStop} disabled={stopping}>
+                                            <Square className="h-3.5 w-3.5 mr-1.5" /> Stop startup
+                                        </Button>
+                                    </>
                                 ) : isStopping ? (
                                     <Button variant="outline" size="sm" disabled>
                                         <Spinner className="mr-1.5 h-3.5 w-3.5" />

@@ -67,10 +67,13 @@ export const useServerStore = create<ServerStore>((set) => ({
     }),
 
   applyStats: (stats) =>
-    set((state) => ({
+    set((state) => {
+      const server = state.servers.find(s => s.id === stats.serverId)
+      if (server?.status === "Offline" || server?.status === "Stopping") return state
+      return ({
       stats: { ...state.stats, [stats.serverId]: stats },
       servers: state.servers.map(server => server.id === stats.serverId && server.status === "Online" ? { ...server, players: `${stats.playerCount}/${stats.maxPlayers}` } : server),
-    })),
+    })}),
 
   removeServer: (id) =>
     set((state) => ({
