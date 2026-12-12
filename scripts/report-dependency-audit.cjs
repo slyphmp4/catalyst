@@ -17,7 +17,7 @@ const lines = [
   "| --- | ---: |",
   ...severities.map(key => "| " + key + " | " + counts[key] + " |"),
   "",
-  "Reporting only: existing advisories are not waived or fixed by this check.",
+  "Critical advisories block this check. Remaining non-critical advisories are reported, not waived or considered fixed.",
   ""
 ];
 for (const [name, finding] of Object.entries(report.vulnerabilities)) {
@@ -27,3 +27,8 @@ for (const [name, finding] of Object.entries(report.vulnerabilities)) {
 }
 console.log(lines.join("\n"));
 if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n\n");
+
+if (counts.critical !== 0) {
+  console.error("Critical dependency advisories in " + scope + ": " + counts.critical);
+  process.exitCode = 1;
+}
