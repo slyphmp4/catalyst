@@ -55,4 +55,13 @@ describe("add-on transactions", () => {
     await expect(fs.stat(dep)).rejects.toMatchObject({code: "ENOENT"});
     await expect(fs.stat(next)).rejects.toMatchObject({code: "ENOENT"});
   });
+  test("rejects a hard-linked installed add-on without touching its original", async () => {
+    const alias = path.join(root, "alias.jar");
+    await fs.link(old, alias);
+    await expect(commitAddonChanges([{previous: alias, target: next, staged}], recovery, async () => {})).rejects.toThrow("Not a regular file");
+    expect(await fs.readFile(old, "utf8")).toBe("old");
+    expect(await fs.readFile(alias, "utf8")).toBe("old");
+    await expect(fs.stat(next)).rejects.toMatchObject({code: "ENOENT"});
+  });
+
 });

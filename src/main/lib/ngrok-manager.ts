@@ -7,8 +7,7 @@ import http from "http";
 import os from "os";
 import { spawn, ChildProcess } from "child_process";
 import { NgrokStatus, InstallNgrokResult, StartNgrokResult } from "@shared/types";
-import AdmZip from "adm-zip";
-import { isPathWithin } from "./safety";
+import { installNgrokArchive } from "./ngrok-archive";
 
 const NGROK_DIR = path.join(app.getPath("userData"), "ngrok");
 const NGROK_CONFIG_DIR = path.join(NGROK_DIR, "config");
@@ -228,53 +227,8 @@ async function extractZip(
   destDir: string
 ): Promise<{ success: boolean; error?: string }> {
   try {
-    const zip = new AdmZip(zipPath);
-    const resolvedDestDir = path.resolve(destDir);
-    for (const entry of zip.getEntries()) {
-      const outputPath = path.resolve(destDir, entry.entryName);
-      if (!isPathWithin(outputPath, resolvedDestDir)) {
-        return { success: false, error: `Unsafe zip entry: ${entry.entryName}` };
-      }
-    }
-
-    // Use the system's unzip command or PowerShell on Windows
-    const platform = process.platform;
-    
-    return new Promise((resolve) => {
-      let proc: ReturnType<typeof spawn>;
-
-      if (platform === "win32") {
-        // Use Expand-Archive via encoded command to avoid shell injection
-        const psScript = `Expand-Archive -LiteralPath '${zipPath.replace(/'/g, "''")}' -DestinationPath '${destDir.replace(/'/g, "''")}' -Force`;
-        const encoded = Buffer.from(psScript, "utf16le").toString("base64");
-        proc = spawn("powershell", [
-          "-NoProfile",
-          "-NonInteractive",
-          "-EncodedCommand",
-          encoded
-        ]);
-      } else {
-        // Use unzip on Unix - arguments passed as array, no shell interpolation
-        proc = spawn("unzip", ["-o", zipPath, "-d", destDir]);
-      }
-      let stderr = "";
-
-      proc.stderr?.on("data", (data) => {
-        stderr += data.toString();
-      });
-
-      proc.on("close", (code) => {
-        if (code === 0) {
-          resolve({ success: true });
-        } else {
-          resolve({ success: false, error: `Extraction failed: ${stderr}` });
-        }
-      });
-
-      proc.on("error", (err) => {
-        resolve({ success: false, error: `Failed to run extraction: ${err.message}` });
-      });
-    });
+    await installNgrokArchive(zipPath, destDir, getNgrokBinaryName());
+    return { success: true };
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unknown extraction error";
     return { success: false, error: message };

@@ -5,7 +5,8 @@ import crypto from "crypto";
 import { Readable, Transform } from "stream";
 import { pipeline } from "stream/promises";
 
-import { isPathWithin, sanitizeDownloadFileName } from "./safety";
+import { resolveSafeServerPath, sanitizeDownloadFileName, assertRegularServerFile } from "./safety";
+import { assertNoPendingRestore } from "./restore-guard";
 import { AddonChange, commitAddonChanges, ensureAddonDirectory } from "./addon-transaction";
 
 const MODRINTH_API_BASE = "https://api.modrinth.com/v2";
@@ -23,8 +24,8 @@ function reserveMutation(serverPath: string): (() => void) | null {
 }
 
 async function createTransactionDir(serverPath: string): Promise<string> {
-  await ensureAddonDirectory(serverPath);
-  const meta = path.join(serverPath, META_DIR_NAME);
+  await assertNoPendingRestore(serverPath);
+  const meta = resolveSafeServerPath(serverPath, META_DIR_NAME);
   await ensureAddonDirectory(meta);
   return fs.mkdtemp(path.join(meta, "addon-transaction-"));
 }
@@ -353,16 +354,19 @@ export async function listModrinthVersions(
 }
 
 function getManifestPath(serverPath: string): string {
-  return path.join(serverPath, META_DIR_NAME, MANIFEST_NAME);
+  return resolveSafeServerPath(serverPath, path.join(META_DIR_NAME, MANIFEST_NAME));
 }
 
 async function readManifest(serverPath: string): Promise<ModrinthInstallEntry[]> {
   const manifestPath = getManifestPath(serverPath);
   try {
+    const info = await assertRegularServerFile(manifestPath);
+    if (info.size > 8 * 1024 * 1024) throw new Error("Modrinth manifest exceeds size limit");
     const content = await fs.readFile(manifestPath, "utf-8");
     const entries = JSON.parse(content) as ModrinthInstallEntry[];
-    if (!Array.isArray(entries) || entries.some(entry => !entry || typeof entry.projectId !== "string" ||
-        typeof entry.fileName !== "string" || !["mod", "plugin"].includes(entry.projectType))) {
+    if (!Array.isArray(entries) || entries.some(entry => !entry || typeof entry.projectId !== "string" || !entry.projectId ||
+        typeof entry.versionId !== "string" || !entry.versionId ||
+        typeof entry.fileName !== "string" || !entry.fileName.toLowerCase().endsWith(".jar") || !["mod", "plugin"].includes(entry.projectType))) {
       throw new Error("Invalid Modrinth manifest");
     }
     const ids = new Set<string>();
@@ -388,6 +392,8 @@ async function writeManifest(
   const manifestPath = getManifestPath(serverPath);
   const metaDir = path.dirname(manifestPath);
   await ensureAddonDirectory(metaDir);
+  try { await assertRegularServerFile(manifestPath); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
   const temporary = path.join(metaDir, ".manifest-" + crypto.randomUUID() + ".tmp");
   try {
     await fs.writeFile(temporary, JSON.stringify(entries, null, 2), { encoding: "utf-8", flag: "wx" });
@@ -403,11 +409,8 @@ function getInstallFolder(projectType: ModrinthProjectType): string {
 
 function getSafeInstallPath(installDir: string, fileName: string): { fileName: string; filePath: string } {
   const safeFileName = sanitizeDownloadFileName(fileName);
-  const resolvedInstallDir = path.resolve(installDir);
-  const filePath = path.join(resolvedInstallDir, safeFileName);
-  if (!isPathWithin(filePath, resolvedInstallDir) || filePath === resolvedInstallDir) {
-    throw new Error("Invalid install filename");
-  }
+  if (!safeFileName.toLowerCase().endsWith(".jar")) throw new Error("Add-on must be a JAR file");
+  const filePath = resolveSafeServerPath(installDir, safeFileName);
   return { fileName: safeFileName, filePath };
 }
 
@@ -551,57 +554,76 @@ async function getVersionById(
   return version;
 }
 
-function verifyHash(actual: string, expected?: string): boolean {
-  if (expected === undefined) return true;
-  const normalizedExpected = expected.trim().toLowerCase();
-  if (!normalizedExpected) return false;
-  return actual.toLowerCase() === normalizedExpected;
-}
-
 async function downloadFile(
   url: string,
   filePath: string,
-  hashes?: ModrinthVersionFile["hashes"]
+  hashes?: ModrinthVersionFile["hashes"],
+  expectedSize?: number
 ): Promise<void> {
-  if (new URL(url).protocol !== "https:") {
-    throw new Error("Downloads must use HTTPS");
+  const maxBytes = 512 * 1024 * 1024;
+  if (!hashes || (!hashes.sha1 && !hashes.sha512) ||
+      (hashes.sha1 !== undefined && !/^[0-9a-f]{40}$/i.test(hashes.sha1)) ||
+      (hashes.sha512 !== undefined && !/^[0-9a-f]{128}$/i.test(hashes.sha512))) {
+    throw new Error("Missing or invalid Modrinth download checksum");
   }
-
-  const res = await fetch(url);
-  if (res.url && new URL(res.url).protocol !== "https:") throw new Error("Unsafe download redirect");
-  if (!res.ok) {
-    throw new Error(`Download failed: ${res.status}`);
+  if (expectedSize !== undefined && (!Number.isSafeInteger(expectedSize) || expectedSize <= 0 || expectedSize > maxBytes)) {
+    throw new Error("Invalid Modrinth download size");
   }
-  if (!res.body) {
-    throw new Error("Download response did not include a body");
+  const signal = AbortSignal.timeout(5 * 60_000);
+  const validateUrl = (value: string) => {
+    const target = new URL(value);
+    if (target.protocol !== "https:" || target.hostname !== "cdn.modrinth.com" ||
+        target.username || target.password || (target.port && target.port !== "443")) {
+      throw new Error("Unsafe Modrinth download URL");
+    }
+    return target;
+  };
+  let target = validateUrl(url);
+  let res: Response | undefined;
+  for (let redirects = 0; redirects <= 5; redirects++) {
+    res = await fetch(target, { redirect: "manual", signal });
+    if (![301, 302, 303, 307, 308].includes(res.status)) break;
+    const location = res.headers.get("location");
+    await res.body?.cancel();
+    if (!location || redirects === 5) throw new Error("Invalid Modrinth download redirect");
+    target = validateUrl(new URL(location, target).href);
   }
-
-  const sha1 = hashes?.sha1 ? crypto.createHash("sha1") : null;
-  const sha512 = hashes?.sha512 ? crypto.createHash("sha512") : null;
+  if (!res?.ok || !res.body) {
+    await res?.body?.cancel();
+    throw new Error("Modrinth download failed: " + (res?.status ?? "no response"));
+  }
+  const sha1 = crypto.createHash("sha1");
+  const sha512 = crypto.createHash("sha512");
+  let bytes = 0;
   const hashStream = new Transform({
-    transform(chunk, _encoding, callback) {
-      sha1?.update(chunk);
-      sha512?.update(chunk);
+    transform(chunk: Buffer, _encoding, callback) {
+      bytes += chunk.length;
+      if (bytes > maxBytes || (expectedSize !== undefined && bytes > expectedSize)) {
+        callback(new Error("Modrinth download exceeds expected size"));
+        return;
+      }
+      sha1.update(chunk);
+      sha512.update(chunk);
       callback(null, chunk);
     },
   });
-
+  let handle: Awaited<ReturnType<typeof fs.open>> | undefined;
   try {
-    await pipeline(
-      Readable.fromWeb(res.body as any),
-      hashStream,
-      createWriteStream(filePath, { flags: "wx" })
-    );
-
-    const sha1Ok = verifyHash(sha1?.digest("hex") ?? "", hashes?.sha1);
-    const sha512Ok = verifyHash(sha512?.digest("hex") ?? "", hashes?.sha512);
-    if (!sha1Ok || !sha512Ok) {
-      await fs.rm(filePath, { force: true });
+    handle = await fs.open(filePath, "wx");
+    await pipeline(Readable.fromWeb(res.body as any), hashStream, handle.createWriteStream(), { signal });
+    if (!bytes || (expectedSize !== undefined && bytes !== expectedSize) ||
+        (hashes.sha1 !== undefined && sha1.digest("hex") !== hashes.sha1.toLowerCase()) ||
+        (hashes.sha512 !== undefined && sha512.digest("hex") !== hashes.sha512.toLowerCase())) {
       throw new Error("Download integrity check failed");
     }
-  } catch (err) {
-    await fs.rm(filePath, { force: true }).catch(() => {});
-    throw err;
+    await handle.close();
+    handle = undefined;
+  } catch (error) {
+    if (handle) {
+      await handle.close().catch(() => {});
+      await fs.rm(filePath, { force: true }).catch(() => {});
+    }
+    throw error;
   }
 }
 
@@ -615,12 +637,8 @@ export async function listModrinthInstalls(
   for (const entry of entries) {
     if (entry.projectType !== projectType) continue;
     try {
-      const filePath = path.join(
-        serverPath,
-        getInstallFolder(entry.projectType),
-        sanitizeDownloadFileName(entry.fileName)
-      );
-      await fs.stat(filePath);
+      const filePath = resolveSafeServerPath(serverPath, path.join(getInstallFolder(entry.projectType), sanitizeDownloadFileName(entry.fileName)));
+      await assertRegularServerFile(filePath);
       filtered.push(entry);
     } catch {
       // Skip missing file
@@ -652,8 +670,19 @@ async function installVersionWithDependencies(
 
   for (const dependency of requiredDependencies) {
     const dependencyProjectId = dependency.project_id!;
-    const alreadyInstalled = entries.some((entry) => entry.projectId === dependencyProjectId);
-    if (alreadyInstalled) continue;
+    const alreadyInstalled = entries.find((entry) => entry.projectId === dependencyProjectId);
+    if (alreadyInstalled) {
+      if (alreadyInstalled.projectType !== request.projectType ||
+          (dependency.version_id && alreadyInstalled.versionId !== dependency.version_id)) {
+        throw new Error("Installed dependency has an incompatible version: " + dependencyProjectId);
+      }
+      const pending = changes.find(change => change.target === getSafeInstallPath(resolveSafeServerPath(serverPath, getInstallFolder(alreadyInstalled.projectType)), alreadyInstalled.fileName).filePath);
+      if (!pending) {
+        const installedFile = resolveSafeServerPath(serverPath, path.join(getInstallFolder(alreadyInstalled.projectType), alreadyInstalled.fileName));
+        await assertRegularServerFile(installedFile);
+      }
+      continue;
+    }
 
     const dependencyVersion = dependency.version_id
       ? await getVersionById(dependencyProjectId, dependency.version_id)
@@ -685,14 +714,14 @@ async function installVersionWithDependencies(
     throw new Error("No downloadable file available");
   }
 
-  const installDir = path.join(serverPath, getInstallFolder(request.projectType));
+  const installDir = resolveSafeServerPath(serverPath, getInstallFolder(request.projectType));
   await ensureAddonDirectory(installDir);
 
   const existing = entries.find((e) => e.projectId === request.projectId);
   if (existing && existing.projectType !== request.projectType) throw new Error("Add-on type mismatch");
   const target = getSafeInstallPath(installDir, file.filename);
   const staged = path.join(transactionDir, "download-" + changes.length);
-  await downloadFile(file.url, staged, file.hashes);
+  await downloadFile(file.url, staged, file.hashes, file.size);
   changes.push({
     previous: existing ? getSafeInstallPath(installDir, existing.fileName).filePath : undefined,
     target: target.filePath,
@@ -816,7 +845,7 @@ export async function removeModrinthInstall(
     const entry = entries.find((e) => e.projectId === projectId);
     if (!entry) return { success: true };
 
-    const installDir = path.join(serverPath, getInstallFolder(entry.projectType));
+    const installDir = resolveSafeServerPath(serverPath, getInstallFolder(entry.projectType));
     await ensureAddonDirectory(installDir);
     const filePath = getSafeInstallPath(installDir, entry.fileName).filePath;
     const updated = entries.filter((e) => e.projectId !== projectId);
