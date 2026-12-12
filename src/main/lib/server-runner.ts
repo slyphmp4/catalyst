@@ -5,7 +5,9 @@ import { BrowserWindow } from "electron";
 import { spawn, ChildProcess } from "child_process";
 import { getProcessMemoryMB } from "./process-memory";
 import { createTpsParser, supportsTickQuery, isTickFeedback } from "./tps-parser";
-import { isMinecraftReadyLine, createTickProbe, STARTUP_WARNING_MS, GRACEFUL_STOP_TIMEOUT_MS, FORCE_STOP_CONFIRM_MS } from "./startup-policy";
+import { velocityJavaArgs, velocityJavaMajor, recommendVelocityHeapMB } from "@shared/velocity-policy";
+import { readVelocityConnection } from "./velocity-config";
+import { isMinecraftReadyLine, isVelocityReadyLine, isVelocityListeningLine, createTickProbe, STARTUP_WARNING_MS, GRACEFUL_STOP_TIMEOUT_MS, FORCE_STOP_CONFIRM_MS } from "./startup-policy";
 import { ConsoleLine, ServerStats, ServerStatusUpdate } from "@shared/types";
 import { getServer, getServers, getServerProperties, updateServerStatus, installCatalystPlugin } from "./server-manager";
 import { getRequiredJavaVersion, ensureJavaInstalled, getJavaHome } from "./java-manager";
@@ -27,6 +29,8 @@ const stoppingServers = new Map<string, Promise<{ success: boolean; error?: stri
 const startupWarnings = new Map<string, ReturnType<typeof setTimeout>>();
 const statusWrites = new Map<string, Promise<void>>();
 const tickProbes = new Map<string, ReturnType<typeof createTickProbe>>();
+const proxyServers = new Set<string>();
+const proxyListening = new Set<string>();
 const MAX_LOG_LINES = 500;
 const ANSI_ESCAPE_PATTERN = /\x1b\[[0-9;]*[A-Za-z]/g;
 
@@ -179,12 +183,16 @@ function parseStatsFromLine(serverId: string, line: string, mainWindow: BrowserW
 
   const normalizedLine = stripAnsi(line);
 
-  if (isMinecraftReadyLine(normalizedLine) && !serverReady.get(serverId) && !stoppingServers.has(serverId)) {
+  const proxy = proxyServers.has(serverId);
+  if (proxy && isVelocityListeningLine(normalizedLine)) proxyListening.add(serverId);
+  const ready = proxy ? proxyListening.has(serverId) && isVelocityReadyLine(normalizedLine) : isMinecraftReadyLine(normalizedLine);
+  if (ready && !serverReady.get(serverId) && !stoppingServers.has(serverId)) {
     serverReady.set(serverId, true);
     clearStartupWarning(serverId);
     void publishStatus(serverId, "Online", mainWindow, stats.playerCount + "/" + stats.maxPlayers);
-    startWorldSaveTimer(serverId);
+    if (!proxy) startWorldSaveTimer(serverId);
   }
+  if (proxy) return; // Proxy has no Minecraft game loop or world metrics.
 
   const signal = parsePlayerSignal(normalizedLine);
   if (signal && applyPlayerSignal(stats, signal)) {
@@ -247,6 +255,7 @@ function startStatsPolling(
   version: string
 ): void {
   serverReady.set(serverId, false);
+  if (framework === "Velocity") proxyServers.add(serverId);
   tpsParsers.set(serverId, createTpsParser());
   tickProbes.set(serverId, createTickProbe());
 
@@ -258,7 +267,7 @@ function startStatsPolling(
     processMemoryMB: null,
     onlinePlayers: [],
     playerCount: 0,
-    maxPlayers: 20,
+    maxPlayers: framework === "Velocity" ? 500 : 20,
   });
 
   // Keep the OS memory sample independent of TPS/list requests and JVM heap data.
@@ -284,7 +293,7 @@ function startStatsPolling(
     const stats = serverStatsData.get(serverId);
     const child = runningServers.get(serverId);
     if (!stats || !child || stoppingServers.has(serverId)) return;
-    if (serverReady.get(serverId) && child.stdin && !child.stdin.destroyed && !child.stdin.writableNeedDrain) {
+    if (framework !== "Velocity" && serverReady.get(serverId) && child.stdin && !child.stdin.destroyed && !child.stdin.writableNeedDrain) {
       internalPollUntil.set(serverId, Date.now() + 12000);
       writeServerCommand(child, "list");
       if (supportsInServerStats(framework)) {
@@ -321,6 +330,8 @@ function stopStatsPolling(serverId: string): void {
   userStatsBypassUntil.delete(serverId);
   tpsParsers.delete(serverId);
   tickProbes.delete(serverId);
+  proxyListening.delete(serverId);
+  proxyServers.delete(serverId);
   clearStartupWarning(serverId);
 }
 
@@ -373,12 +384,15 @@ export async function startServer(
     startingPublished = true;
     await publishStatus(serverId, "Starting", mainWindow);
     if (startup.cancelled) throw new Error("Startup cancelled");
-    const args = buildJavaArgs(server.ramMB, server.jarFile || "server.jar");
+    const isProxy = server.framework === "Velocity";
+    const heap = isProxy ? recommendVelocityHeapMB() : server.ramMB;
+    if (isProxy) await readVelocityConnection(server.serverPath);
+    const args = isProxy ? velocityJavaArgs(heap, server.jarFile || "velocity.jar") : buildJavaArgs(heap, server.jarFile || "server.jar");
     
     let javaExecutable = server.javaPath;
     
     if (!javaExecutable) {
-      const requiredVersion = await getRequiredJavaVersion(server.version);
+      const requiredVersion = isProxy ? velocityJavaMajor(server.version) : await getRequiredJavaVersion(server.version);
       sendConsoleLine(mainWindow, serverId, `Checking Java ${requiredVersion} runtime...`, "system");
       try {
         javaExecutable = await ensureJavaInstalled(requiredVersion);
@@ -423,7 +437,7 @@ export async function startServer(
 
     runningServers.set(serverId, child);
     sendConsoleLine(mainWindow, serverId, "Starting server...", "system");
-    startStatsPolling(serverId, mainWindow, server.ramMB, server.framework, server.version);
+    startStatsPolling(serverId, mainWindow, heap, server.framework, server.version);
     startupWarnings.set(serverId, setTimeout(() => {
       if (runningServers.get(serverId) === child && !serverReady.get(serverId) && !stoppingServers.has(serverId)) {
         sendConsoleLine(mainWindow, serverId, "Startup has not completed after 2 minutes. Check the last server log lines. You can stop this startup without deleting the server.", "system");
@@ -505,6 +519,7 @@ export async function stopServer(
   }
 
   const wasReady = serverReady.get(serverId) === true;
+  const isProxy = proxyServers.has(serverId);
   stopStatsPolling(serverId);
   stopWorldSaveTimer(serverId);
   const operation = new Promise<{ success: boolean; error?: string }>(resolve => {
@@ -525,7 +540,7 @@ export async function stopServer(
     };
     child.once("close", onClose);
     void publishStatus(serverId, "Stopping", mainWindow);
-    for (const command of buildGracefulStopCommands(wasReady)) writeServerCommand(child, command);
+    for (const command of isProxy ? ["end"] : buildGracefulStopCommands(wasReady)) writeServerCommand(child, command);
     graceful = setTimeout(() => {
       if (mainWindow) sendConsoleLine(mainWindow, serverId, "Graceful stop timed out; terminating this Java process.", "system");
       try { child.kill("SIGKILL"); } catch (error) { console.error("Could not terminate Java:", error); }
@@ -604,7 +619,7 @@ export async function restartServer(
     const server = await getServer(serverId);
     if (server) {
       // Get the server port from properties file
-      const properties = await getServerProperties(server.serverPath);
+      const properties = await getServerProperties(server.serverPath, server.framework);
       const portProp = properties.find(p => p.key === "server-port");
       const port = portProp ? parseInt(portProp.value, 10) : 25565;
       

@@ -786,7 +786,7 @@ function formatGameVersions(versions: string[]) {
 }
 
 function supportsMinecraftVersion(version: ModrinthVersionOption, gameVersion: string) {
-    return version.gameVersions.includes(gameVersion)
+    return gameVersion === "" ? version.loaders.includes("velocity") : version.gameVersions.includes(gameVersion)
 }
 
 function pickRecommendedModrinthVersion(
@@ -1038,6 +1038,9 @@ export function ServerDetailPage() {
         if (["Paper", "Purpur"].includes(server.framework)) {
             return { projectType: "plugin" as ModrinthProjectType, loader: "paper", label: "Plugins" }
         }
+        if (server.framework === "Velocity") {
+            return { projectType: "plugin" as ModrinthProjectType, loader: "velocity", label: "Plugins" }
+        }
         if (server.framework === "Fabric") {
             return { projectType: "mod" as ModrinthProjectType, loader: "fabric", label: "Mods" }
         }
@@ -1086,7 +1089,7 @@ export function ServerDetailPage() {
         const request = window.context.listModrinthVersions(
             projectId,
             modrinthContext.loader,
-            server.version
+            server.framework === "Velocity" ? undefined : server.version
         ).then((versions) => {
             modrinthVersionsCacheRef.current.set(key, versions)
             modrinthVersionRequestsRef.current.delete(key)
@@ -1456,7 +1459,7 @@ export function ServerDetailPage() {
 
     const handleCopyIP = async () => {
         const port = properties.find(p => p.key === "server-port")?.value || "25565"
-        const address = `${localIp}:${port}`
+        const address = `${server?.framework === "Velocity" ? (properties.find(p => p.key === "server-ip")?.value || "127.0.0.1") : localIp}:${port}`
         await navigator.clipboard.writeText(address)
         setIpCopied(true)
         safeTimeout(() => setIpCopied(false), 2000)
@@ -1748,7 +1751,7 @@ export function ServerDetailPage() {
                 query: modrinthQuery.trim(),
                 projectType: modrinthContext.projectType,
                 loader: modrinthContext.loader,
-                gameVersion: server.version,
+                gameVersion: server.framework === "Velocity" ? undefined : server.version,
                 limit: 20,
                 offset: page * 20,
                 sort: modrinthSort,
@@ -1777,7 +1780,7 @@ export function ServerDetailPage() {
             projectId: target.projectId,
             projectType: modrinthContext.projectType,
             loader: modrinthContext.loader,
-            gameVersion: server.version,
+            gameVersion: server.framework === "Velocity" ? undefined : server.version,
             versionId,
             approvedPlan,
             title: target.title,
@@ -1813,7 +1816,7 @@ export function ServerDetailPage() {
         const cacheKey = getModrinthVersionsCacheKey(target.projectId)
         const cachedVersions = modrinthVersionsCacheRef.current.get(cacheKey)
         if (cachedVersions) {
-            const defaultVersion = pickDefaultModrinthVersion(cachedVersions, server.version)
+            const defaultVersion = pickDefaultModrinthVersion(cachedVersions, server.framework === "Velocity" ? "" : server.version)
             setModrinthVersions(cachedVersions)
             setSelectedModrinthVersionId(defaultVersion?.id ?? "")
             setModrinthVersionsLoading(false)
@@ -1825,7 +1828,7 @@ export function ServerDetailPage() {
         setModrinthVersionsLoading(true)
         try {
             const versions = await getModrinthVersionOptions(target.projectId)
-            const defaultVersion = pickDefaultModrinthVersion(versions, server.version)
+            const defaultVersion = pickDefaultModrinthVersion(versions, server.framework === "Velocity" ? "" : server.version)
             setModrinthVersions(versions)
             setSelectedModrinthVersionId(defaultVersion?.id ?? "")
             if (versions.length === 0) {
@@ -1928,7 +1931,7 @@ export function ServerDetailPage() {
 
     const handleSaveSettings = async () => {
         if (!id) return
-        const effectiveRam =
+        const effectiveRam = server?.framework === "Velocity" ? server.ramMB :
             ramOption === "custom"
                 ? parseInt(customRamMB, 10) || 0
                 : parseInt(ramOption, 10)
@@ -2104,7 +2107,7 @@ export function ServerDetailPage() {
     }, [diskUsage, isOnline, liveStats, memoryUsed])
 
     const recommendedModrinthVersion = useMemo(
-        () => (server ? pickRecommendedModrinthVersion(modrinthVersions, server.version) : undefined),
+        () => (server ? pickRecommendedModrinthVersion(modrinthVersions, server.framework === "Velocity" ? "" : server.version) : undefined),
         [modrinthVersions, server]
     )
     const selectedModrinthVersion = useMemo(
@@ -2122,13 +2125,13 @@ export function ServerDetailPage() {
         () =>
             server
                 ? modrinthVersions.some((version) =>
-                    supportsMinecraftVersion(version, server.version)
+                    supportsMinecraftVersion(version, server.framework === "Velocity" ? "" : server.version)
                 )
                 : false,
         [modrinthVersions, server]
     )
     const installVersionWarning = server && modrinthVersions.length > 0
-        ? !hasMinecraftVersionBuild
+        ? server.framework === "Velocity" ? "Only Velocity builds are listed. Check the plugin author’s supported proxy versions." : !hasMinecraftVersionBuild
             ? `No build lists Minecraft ${server.version}. You can still install another build, but it may not work on this server.`
             : !recommendedModrinthVersion
                 ? `No stable build lists Minecraft ${server.version}. Choose one of the non-stable builds below if you still want to continue.`
@@ -2232,7 +2235,7 @@ export function ServerDetailPage() {
                         <div className="flex items-center gap-2 mt-2 flex-wrap">
                             <Badge variant="outline" className="gap-1.5 font-normal text-muted-foreground">
                                 <Box className="h-3 w-3" />
-                                Minecraft {server.version}
+                                {server.framework === "Velocity" ? "Proxy" : `Minecraft ${server.version}`}
                             </Badge>
                             <Badge variant="outline" className="gap-1.5 font-normal text-muted-foreground">
                                 <Layers className="h-3 w-3" />
@@ -2244,7 +2247,7 @@ export function ServerDetailPage() {
                                 onClick={handleCopyIP}
                             >
                                 <Globe className="h-3 w-3" />
-                                {ipCopied ? "Copied!" : `${localIp}:${properties.find(p => p.key === "server-port")?.value || "25565"}`}
+                                {ipCopied ? "Copied!" : `${server.framework === "Velocity" ? (properties.find(p => p.key === "server-ip")?.value || "127.0.0.1") : localIp}:${properties.find(p => p.key === "server-port")?.value || (server.framework === "Velocity" ? "25577" : "25565")}`}
                             </Badge>
                             {isOnline && (server.ngrokUrl || ngrokStatus?.publicUrl) && (
                                 <Badge
@@ -2285,8 +2288,8 @@ export function ServerDetailPage() {
                         <TabsTrigger value="library">Content</TabsTrigger>
                         <TabsTrigger value="files" onClick={() => handleLoadFiles(currentPath)}>Files</TabsTrigger>
                         <TabsTrigger value="settings" onClick={loadBackups}>Settings</TabsTrigger>
-                        <TabsTrigger value="properties" onClick={() => { handleLoadProperties(); handleLoadWhitelist(); handleLoadBanlist(); }}>Properties</TabsTrigger>
-                        <TabsTrigger value="analytics">Analytics</TabsTrigger>
+                        {server.framework !== "Velocity" && <><TabsTrigger value="properties" onClick={() => { handleLoadProperties(); handleLoadWhitelist(); handleLoadBanlist(); }}>Properties</TabsTrigger>
+                        <TabsTrigger value="analytics">Analytics</TabsTrigger></>}
                     </TabsList>
                 </div>
 
@@ -2315,10 +2318,10 @@ export function ServerDetailPage() {
                             trendIntent="lower"
                         />
                         <DitherMetricTile
-                            label="Tick rate"
-                            value={isOnline && liveStats?.tps != null ? liveStats.tps.toFixed(1) : "-"}
-                            suffix={liveStats?.tpsSource === "estimated" ? "est. TPS" : "TPS"}
-                            detail={liveStats?.tpsSource === "estimated" ? "Estimated from tick duration" : isOnline && liveStats?.tps == null ? "Waiting for server tick data" : "20.0 is ideal"}
+                            label={server.framework === "Velocity" ? "Proxy runtime" : "Tick rate"}
+                            value={server.framework === "Velocity" ? currentStatus : isOnline && liveStats?.tps != null ? liveStats.tps.toFixed(1) : "-"}
+                            suffix={server.framework === "Velocity" ? undefined : liveStats?.tpsSource === "estimated" ? "est. TPS" : "TPS"}
+                            detail={server.framework === "Velocity" ? "No Minecraft tick loop" : liveStats?.tpsSource === "estimated" ? "Estimated from tick duration" : isOnline && liveStats?.tps == null ? "Waiting for server tick data" : "20.0 is ideal"}
                             data={overviewHistory.map((point) => point.tps).filter((value) => value > 0)}
                             color="green"
                             precision={1}
@@ -3494,7 +3497,7 @@ export function ServerDetailPage() {
                                             </TooltipProvider>
                                         </div>
                                         <div className="flex gap-4 items-start">
-                                            <Select
+                                            {server.framework === "Velocity" ? <p className="text-sm">Automatic · {formatRam(server.ramMB)}</p> : <><Select
                                                 value={ramOption}
                                                 onValueChange={setRamOption}
                                             >
@@ -3522,7 +3525,7 @@ export function ServerDetailPage() {
                                                     />
                                                     <span className="text-xs text-muted-foreground">MB (max {maxRamMB})</span>
                                                 </div>
-                                            )}
+                                            )}</>}
                                         </div>
                                     </div>
                                     <div className="grid gap-3">
@@ -3967,7 +3970,7 @@ export function ServerDetailPage() {
                     <DialogHeader>
                         <DialogTitle>Install {modrinthInstallTarget?.title ?? modrinthContext?.label}</DialogTitle>
                         <DialogDescription className="text-muted-foreground">
-                            Recommended is only shown for the newest stable build that matches Minecraft {server.version}.
+                            {server.framework === "Velocity" ? "Recommended is the newest stable Velocity plugin build." : `Recommended is only shown for the newest stable build that matches Minecraft ${server.version}.`}
                         </DialogDescription>
                     </DialogHeader>
 
@@ -4023,7 +4026,7 @@ export function ServerDetailPage() {
                                         </div>
                                         <div className="mt-3 flex flex-wrap gap-1.5">
                                             <Badge variant="secondary" className={recommendedModrinthVersion.gameVersions.includes(server.version) ? "bg-primary/10 text-primary" : "bg-muted/50 text-muted-foreground"}>
-                                                {recommendedModrinthVersion.gameVersions.includes(server.version)
+                                                {server.framework === "Velocity" ? "Velocity" : recommendedModrinthVersion.gameVersions.includes(server.version)
                                                     ? `Minecraft ${server.version}`
                                                     : formatGameVersions(recommendedModrinthVersion.gameVersions)}
                                             </Badge>
@@ -4055,9 +4058,9 @@ export function ServerDetailPage() {
                                                     <Badge variant="outline" className={getVersionChannelMeta(selectedModrinthVersion.versionType).className}>
                                                         {getVersionChannelMeta(selectedModrinthVersion.versionType).label}
                                                     </Badge>
-                                                    {supportsMinecraftVersion(selectedModrinthVersion, server.version) && (
+                                                    {supportsMinecraftVersion(selectedModrinthVersion, server.framework === "Velocity" ? "" : server.version) && (
                                                         <Badge variant="secondary" className="bg-primary/10 text-primary">
-                                                            Minecraft {server.version}
+                                                            {server.framework === "Velocity" ? "Velocity" : `Minecraft ${server.version}`}
                                                         </Badge>
                                                     )}
                                                 </div>
@@ -4103,7 +4106,7 @@ export function ServerDetailPage() {
                                                             <div className="min-w-0">
                                                                 <p className="truncate text-[13px] font-medium">{version.versionNumber}</p>
                                                                 <p className="truncate text-[11.5px] text-muted-foreground">
-                                                                    {supportsMinecraftVersion(version, server.version) ? `Minecraft ${server.version}` : formatGameVersions(version.gameVersions)} - {formatVersionDate(version.datePublished)}
+                                                                    {server.framework === "Velocity" ? "Velocity" : supportsMinecraftVersion(version, server.version) ? `Minecraft ${server.version}` : formatGameVersions(version.gameVersions)} - {formatVersionDate(version.datePublished)}
                                                                 </p>
                                                             </div>
                                                             <Badge variant="outline" className={`shrink-0 ${channel.className}`}>

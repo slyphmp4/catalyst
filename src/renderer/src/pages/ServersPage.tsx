@@ -41,6 +41,7 @@ import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Spinner } from "@/components/ui/spinner"
 import { MoreVertical, Server, Plus, CheckCircle2, Upload, Pencil, FolderOpen, Trash2, ChevronRight } from "lucide-react"
 import type { ServerRecord, ServerCreationProgress, FabricLoaderCatalog } from "@shared/types"
+import { recommendVelocityHeapMB } from "@shared/velocity-policy"
 import { useServerStore } from "@/stores/serverStore"
 
 const ITEMS_PER_PAGE = 20
@@ -188,7 +189,7 @@ export function ServersPage() {
         })()
         return () => { cancelled = true }
     }, [framework, showCreateForm, catalogRetry])
-    const effectiveRamMB = ramOption === "custom"
+    const effectiveRamMB = framework === "Velocity" ? recommendVelocityHeapMB() : ramOption === "custom"
         ? parseInt(customRamMB, 10) || 0
         : parseInt(ramOption, 10)
 
@@ -449,7 +450,7 @@ export function ServersPage() {
                                 </div>
                                 <div className="grid grid-cols-2 gap-3">
                                     <div className="grid gap-2">
-                                        <FieldLabel>Version</FieldLabel>
+                                        <FieldLabel>{framework === "Velocity" ? "Proxy version" : "Version"}</FieldLabel>
                                         <Select value={version} onValueChange={v => { setVersion(v); setLoaderChoice(null); setLoaderCatalog(null) }} disabled={isCreating || loadingVersions || !availableVersions.length}>
                                             <SelectTrigger>
                                                 <SelectValue placeholder={loadingVersions ? "Loading versions..." : "No versions available"} />
@@ -472,6 +473,7 @@ export function ServersPage() {
                                                 <SelectItem value="Purpur">Purpur</SelectItem>
                                                 <SelectItem value="Fabric">Fabric</SelectItem>
                                                 <SelectItem value="Vanilla">Vanilla</SelectItem>
+                                                <SelectItem value="Velocity">Velocity (Proxy)</SelectItem>
                                             </SelectContent>
                                         </Select>
                                     </div>
@@ -512,7 +514,10 @@ export function ServersPage() {
                                             ) : <p className="text-xs text-muted-foreground">{resolvedLoader ? "Selected loader: " + resolvedLoader.version : "Choose an available loader version."}</p>}
                                     </div>
                                 )}
-                                <div className="grid gap-2">
+                                {framework === "Velocity" ? <div className="rounded-lg border border-border p-3 text-sm">
+                                    <p className="font-medium">Automatic memory · {formatRam(effectiveRamMB)}</p>
+                                    <p className="text-xs text-muted-foreground mt-1">Velocity is a proxy. Configure backend servers in velocity.toml after creation.</p>
+                                </div> : <div className="grid gap-2">
                                     <FieldLabel>RAM</FieldLabel>
                                     <Select value={ramOption} onValueChange={setRamOption} disabled={isCreating}>
                                         <SelectTrigger className="w-[200px]">
@@ -544,7 +549,7 @@ export function ServersPage() {
                                             </span>
                                         </div>
                                     )}
-                                </div>
+                                </div>}
 
                                 {(framework === "Paper" || framework === "Purpur") && (
                                     <div className="flex items-center justify-between rounded-lg border border-border bg-background/60 p-3.5">

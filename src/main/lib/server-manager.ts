@@ -22,6 +22,9 @@ import {
   ServerRecord,
 } from "@shared/types";
 import { getRequiredJavaVersion, ensureJavaInstalled } from "./java-manager";
+import { resolveVelocityDownload } from "./velocity-download";
+import { initializeVelocityConfig, readVelocityConnection, selectVelocityPort } from "./velocity-config";
+import { recommendVelocityHeapMB, velocityJavaMajor, velocityJavaArgs } from "@shared/velocity-policy";
 import {
   isPathWithin,
   resolveSafeServerPath,
@@ -305,6 +308,7 @@ async function resolveFrameworkDownload(
   version: string,
   fabricLoaderSelection?: string
 ): Promise<FrameworkDownloadResult> {
+  if (framework === "Velocity") return resolveVelocityDownload(version);
   if (typeof version !== "string" || !/^\d{1,4}\.\d{1,4}(?:\.\d{1,4})?$/.test(version)) {
     throw new Error("Invalid Minecraft release version");
   }
@@ -705,9 +709,10 @@ function downloadFile(
   });
 }
 
-function generateStartBat(ramMB: number, jarFile: string = "server.jar"): string {
+function generateStartBat(ramMB: number, jarFile: string = "server.jar", framework?: string): string {
   const safeJarFile = sanitizeDownloadFileName(jarFile);
   const safeRam = Math.max(256, Math.min(65536, Math.floor(Number(ramMB) || 1024)));
+  if (framework === "Velocity") return "@echo off\r\njava " + velocityJavaArgs(safeRam, safeJarFile).map(arg => arg === safeJarFile ? '"'+arg+'"' : arg).join(" ") + "\r\npause\r\n";
   const initialRam = Math.max(256, Math.min(safeRam, Math.floor(safeRam * 0.4)));
   return `@echo off\r\njava -Xms${initialRam}M -Xmx${safeRam}M -XX:+DisableExplicitGC -XX:+ParallelRefProcEnabled -XX:+PerfDisableSharedMem -XX:+UnlockExperimentalVMOptions -XX:+UseG1GC -XX:G1HeapRegionSize=8M -XX:G1HeapWastePercent=5 -XX:G1MaxNewSizePercent=40 -XX:G1MixedGCCountTarget=4 -XX:G1MixedGCLiveThresholdPercent=90 -XX:G1NewSizePercent=30 -XX:G1RSetUpdatingPauseTimePercent=5 -XX:G1ReservePercent=20 -XX:InitiatingHeapOccupancyPercent=15 -XX:MaxGCPauseMillis=200 -XX:MaxTenuringThreshold=1 -XX:SurvivorRatio=32 -Dusing.aikars.flags=https://mcflags.emc.gs -Daikars.new.flags=true -jar "${safeJarFile}" nogui\r\npause\r\n`;
 }
@@ -723,6 +728,9 @@ export async function createServer(
   };
 
   try {
+    const isProxy = params.framework === "Velocity";
+    const heap = isProxy ? recommendVelocityHeapMB() : clampRam(params.ramMB);
+    if (isProxy && getMaxRamMB() < heap) throw new Error("Insufficient host memory for Velocity");
     // 1. Create folder
     const folderName = sanitizeServerName(params.name);
     let serverDir = path.join(SERVERS_DIR, folderName);
@@ -754,7 +762,7 @@ export async function createServer(
     // 2.5: Ensure Java is installed now (so we don't wait at first boot)
     sendProgress({ stage: "setup-java", message: `Checking required Java version...`, percent: 12 });
     try {
-        const javaVersion = await getRequiredJavaVersion(params.version);
+        const javaVersion = isProxy ? velocityJavaMajor(params.version) : await getRequiredJavaVersion(params.version);
         await ensureJavaInstalled(javaVersion, (stage, percent, downloaded, total) => {
             // Map Java setup to 12% - 20% range
             const overallPercent = 12 + (percent * 0.08);
@@ -813,11 +821,24 @@ export async function createServer(
       }
     }, downloadInfo.hashes);
 
+    if (isProxy) {
+      const used = new Set<number>();
+      for (const existing of await loadServerList()) {
+        if (existing.framework === "Velocity") {
+          try { used.add((await readVelocityConnection(existing.serverPath)).port); } catch { /* malformed config remains user-managed */ }
+        } else {
+          const properties = await getServerProperties(existing.serverPath);
+          used.add(Number(properties.find(p => p.key === "server-port")?.value ?? 25565));
+        }
+      }
+      await initializeVelocityConfig(finalDir, jarPath, await selectVelocityPort(used));
+    }
+
     // 4. Write start.bat
     sendProgress({ stage: "writing-files", message: "Creating start.bat...", percent: 85 });
     await fs.writeFile(
       path.join(finalDir, "start.bat"),
-      generateStartBat(clampRam(params.ramMB), destFilename),
+      generateStartBat(heap, destFilename, params.framework),
       "utf-8"
     );
 
@@ -840,12 +861,12 @@ export async function createServer(
       name: params.name,
       framework: params.framework,
       version: params.version,
-      ramMB: clampRam(params.ramMB),
+      ramMB: heap,
       status: "Offline",
-      players: "0/20",
+      players: isProxy ? "0/500" : "0/20",
       createdAt: new Date().toISOString(),
       serverPath: finalDir,
-      eulaAccepted: false,
+      eulaAccepted: isProxy,
       jarFile: destFilename,
       ...(params.framework === "Fabric" ? fabricVersionsFromJar(params.version, destFilename) : undefined),
       analyticsEnabled,
@@ -981,8 +1002,14 @@ export async function updateServerStatus(
 }
 
 export async function getServerProperties(
-  serverPath: string
+  serverPath: string, framework?: string
 ): Promise<ServerProperty[]> {
+  if (framework === "Velocity") {
+    try {
+      const config = await readVelocityConnection(serverPath);
+      return [{key:"server-ip",value:config.host},{key:"server-port",value:String(config.port)},{key:"max-players",value:String(config.advertisedPlayers)}];
+    } catch { return []; }
+  }
   const propsPath = path.join(serverPath, "server.properties");
   try {
     const content = await fs.readFile(propsPath, "utf-8");
@@ -1119,7 +1146,7 @@ export async function updateServerSettings(
       return { success: false, error: "Server not found" };
     }
 
-    if (settings.ramMB !== undefined) {
+    if (settings.ramMB !== undefined && server.framework !== "Velocity") {
       const safeRam = clampRam(settings.ramMB);
       server.ramMB = safeRam;
       // Update start.bat with new RAM
@@ -1147,7 +1174,7 @@ export async function updateServerSettings(
       server.name = settings.name;
     }
 
-    if (settings.analyticsEnabled !== undefined) {
+    if (settings.analyticsEnabled !== undefined && server.framework !== "Velocity") {
       server.analyticsEnabled = settings.analyticsEnabled;
       if (settings.analyticsEnabled) {
         await installCatalystPlugin(server.serverPath);
@@ -1565,11 +1592,12 @@ export async function importServer(
       version: manifest.server.mcVersion,
       framework: manifest.server.platform,
       serverPath,
-      ramMB: manifest.server.ramMB,
+      ramMB: manifest.server.platform === "Velocity" ? recommendVelocityHeapMB() : manifest.server.ramMB,
+      ...(manifest.server.platform === "Velocity" ? { eulaAccepted: true } : {}),
       status: "Offline",
       players: "0/20",
       createdAt: new Date().toISOString(),
-      jarFile: manifest.server.jarFile || "server.jar",
+      jarFile: manifest.server.jarFile || (manifest.server.platform === "Velocity" ? "velocity.jar" : "server.jar"),
       ...(manifest.server.platform === "Fabric" ? fabricVersionsFromJar(manifest.server.mcVersion, manifest.server.jarFile) : undefined),
     };
 

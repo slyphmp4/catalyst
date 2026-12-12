@@ -456,12 +456,13 @@ app.whenReady().then(() => {
   handleTrusted("getServerProperties", async (_event, id: string) => {
     const server = await getServer(id);
     if (!server) return [];
-    return getServerProperties(server.serverPath);
+    return getServerProperties(server.serverPath, server.framework);
   });
 
   handleTrusted("saveServerProperties", async (_event, id: string, properties: ServerProperty[]) => {
     const server = await getServer(id);
     if (!server) return { success: false, error: "Server not found" };
+    if (server.framework === "Velocity") return { success: false, error: "Edit velocity.toml instead of server.properties" };
     const result = await saveServerProperties(server.serverPath, properties);
     if (result.success) {
       const maxPlayers = properties.find((property) => property.key === "max-players")?.value;
@@ -625,6 +626,11 @@ app.whenReady().then(() => {
         request = { ...request, loader: "fabric", gameVersion: server.version };
         return await installModrinthProject(server.serverPath, request, runtime);
       }
+      if (server.framework === "Velocity") {
+        if (isRunning(id) || isBackupInProgress(id) || server.status !== "Offline") throw new Error("Stop Velocity before changing plugins");
+        if (!request || request.projectType !== "plugin" || typeof request.projectId !== "string" || !/^[A-Za-z0-9]{1,64}$/.test(request.projectId)) throw new Error("Invalid Velocity plugin request");
+        request = { ...request, projectType:"plugin", loader:"velocity", gameVersion:undefined };
+      }
       return await installModrinthProject(server.serverPath, request);
     } catch (error) {
       return { success: false, error: error instanceof Error ? error.message : String(error) };
@@ -645,6 +651,11 @@ app.whenReady().then(() => {
         const runtime: FabricRuntime = { minecraft: server.version, fabricloader: server.fabricLoaderVersion, java: server.javaPath ? undefined : String(await getRequiredJavaVersion(server.version)), includeLoaderLibraries: true };
         request = { ...request, loader: "fabric", gameVersion: server.version };
         return await updateModrinthInstall(server.serverPath, request, runtime);
+      }
+      if (server.framework === "Velocity") {
+        if (isRunning(id) || isBackupInProgress(id) || server.status !== "Offline") throw new Error("Stop Velocity before changing plugins");
+        if (!request || request.projectType !== "plugin" || typeof request.projectId !== "string" || !/^[A-Za-z0-9]{1,64}$/.test(request.projectId)) throw new Error("Invalid Velocity plugin request");
+        request = { ...request, projectType:"plugin", loader:"velocity", gameVersion:undefined };
       }
       return await updateModrinthInstall(server.serverPath, request);
     } catch (error) {

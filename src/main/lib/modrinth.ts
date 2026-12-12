@@ -848,7 +848,8 @@ export async function updateModrinthInstall(
     }
 
     const changes: AddonChange[] = [];
-    const effectiveRequest = { ...request, loader: request.loader ?? existing.loader, gameVersion: request.gameVersion ?? existing.gameVersion, projectType: existing.projectType, title: existing.title, slug: existing.slug, iconUrl: existing.iconUrl };
+    if (request.loader === "velocity" && existing.projectType !== "plugin") throw new Error("Add-on type mismatch");
+    const effectiveRequest = { ...request, loader: request.loader ?? existing.loader, gameVersion: request.loader === "velocity" ? undefined : request.gameVersion ?? existing.gameVersion, projectType: existing.projectType, title: existing.title, slug: existing.slug, iconUrl: existing.iconUrl };
     const entry = effectiveRequest.projectType === "mod" && effectiveRequest.loader === "fabric"
       ? await installFabricPlan(serverPath, effectiveRequest, version, entries, transactionDir, changes, runtime)
       : await installVersionWithDependencies(serverPath, effectiveRequest, version, entries, new Set(), transactionDir, changes);
