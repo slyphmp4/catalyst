@@ -51,6 +51,8 @@ jobs:
         shell: pwsh
         run: |
           $exe = (Resolve-Path dist/win-unpacked/catalyst.exe).Path
+          $plugin = "dist/win-unpacked/resources/app.asar.unpacked/resources/plugins/CatalystAnalytics.jar"
+          if (!(Test-Path $plugin -PathType Leaf)) { throw "Packaged analytics plugin missing: $plugin" }
           $profile = Join-Path $env:APPDATA "Catalyst-PR12-test"
           if (Test-Path $profile) { throw "Expected a fresh test profile" }
           $process = Start-Process -FilePath $exe -PassThru

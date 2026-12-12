@@ -33,7 +33,10 @@ export const useServerStore = create<ServerStore>((set) => ({
   refresh: async () => {
     try {
       const servers = (await window.context?.getServers?.()) ?? []
-      set({ servers, loaded: true })
+      set((state) => ({ servers: servers.map(server => {
+        const stats = state.stats[server.id]
+        return server.status === "Online" && stats ? { ...server, players: `${stats.playerCount}/${stats.maxPlayers}` } : server
+      }), loaded: true }))
     } catch {
       set({ loaded: true })
     }
@@ -66,6 +69,7 @@ export const useServerStore = create<ServerStore>((set) => ({
   applyStats: (stats) =>
     set((state) => ({
       stats: { ...state.stats, [stats.serverId]: stats },
+      servers: state.servers.map(server => server.id === stats.serverId && server.status === "Online" ? { ...server, players: `${stats.playerCount}/${stats.maxPlayers}` } : server),
     })),
 
   removeServer: (id) =>

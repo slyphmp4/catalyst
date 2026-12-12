@@ -42,7 +42,7 @@ function getCatalystPluginJarPath(): string {
   // In production: process.resourcesPath points to <app>/resources
   // The JAR is in the asarUnpack'd resources/plugins/ folder.
   if (app.isPackaged) {
-    return path.join(process.resourcesPath, "plugins", "CatalystAnalytics.jar");
+    return path.join(app.getAppPath() + ".unpacked", "resources", "plugins", "CatalystAnalytics.jar");
   }
   // In development: app.getAppPath() points to the project root
   return path.join(app.getAppPath(), "resources", "plugins", "CatalystAnalytics.jar");
@@ -60,10 +60,11 @@ export async function installCatalystPlugin(serverPath: string): Promise<boolean
     return false;
   }
 
-  const pluginsDir = path.join(serverPath, "plugins");
+  const pluginsDir = resolveSafeServerPath(serverPath, "plugins");
   await fs.mkdir(pluginsDir, { recursive: true });
-
-  const destJar = path.join(pluginsDir, "CatalystAnalytics.jar");
+  const destJar = resolveSafeServerPath(serverPath, "plugins/CatalystAnalytics.jar");
+  try { await assertRegularServerFile(destJar); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
   await fs.copyFile(srcJar, destJar);
   return true;
 }
@@ -93,18 +94,15 @@ export async function getAnalyticsData(
       return { success: false, error: "Server not found" };
     }
 
-    const analyticsPath = path.join(
-      server.serverPath,
-      "plugins",
-      "CatalystAnalytics",
-      "data",
-      "analytics.json"
-    );
-
+    if (!["Paper", "Purpur"].includes(server.framework)) return { success: false, error: "unsupported-platform" };
+    if (!server.analyticsEnabled) return { success: false, error: "analytics-disabled" };
+    const analyticsPath = resolveSafeServerPath(server.serverPath, "plugins/CatalystAnalytics/data/analytics.json");
     if (!existsSync(analyticsPath)) {
-      return { success: false, error: "no-data" };
+      const jar = resolveSafeServerPath(server.serverPath, "plugins/CatalystAnalytics.jar");
+      return { success: false, error: !existsSync(jar) ? "plugin-missing" : "no-data" };
     }
-
+    const info = await assertRegularServerFile(analyticsPath);
+    if (info.size > 64 * 1024 * 1024) throw new Error("Analytics data exceeds size limit");
     const content = await fs.readFile(analyticsPath, "utf-8");
     const data = JSON.parse(content) as AnalyticsData;
     return { success: true, data };
