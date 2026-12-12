@@ -3,6 +3,8 @@ name: Velocity test build (Windows)
 on:
   push:
     branches: [feat/velocity-proxy]
+  pull_request:
+    branches: [feat/velocity-proxy]
 
 permissions:
   contents: read
