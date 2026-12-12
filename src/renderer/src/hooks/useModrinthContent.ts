@@ -79,8 +79,8 @@ export function useModrinthContent(id: string, framework: string, version: strin
             }
         } finally {
             if (currentSearch.current === request) {
-                currentSearch.current = null
                 setModrinthLoading(false)
+                currentSearch.current = null
             }
         }
     }, [framework, id, modrinthContext, modrinthQuery, modrinthSort, version])

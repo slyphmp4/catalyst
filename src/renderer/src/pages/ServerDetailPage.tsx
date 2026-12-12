@@ -1,6 +1,9 @@
 import { useState, useEffect, useMemo, useCallback, useRef, type ReactNode } from "react"
 import { AnalyticsTab } from "@/components/AnalyticsTab"
 import { ConsoleTab } from "@/components/ConsoleTab"
+import { QuickEditor } from "@/components/QuickEditor"
+import { createServerFiles } from "@/stores/serverFiles"
+import { useStore } from "zustand"
 import { Link2 } from "lucide-react"
 import { VelocityPropertiesTab } from "@/components/VelocityPropertiesTab"
 import { VelocityNetworkTab } from "@/components/VelocityNetworkTab"
@@ -43,7 +46,8 @@ import {
     AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
 import { Spinner } from "@/components/ui/spinner"
-import { ServerOverviewMetrics, formatRam } from "@/components/ServerOverviewMetrics"
+import { ServerOverviewMetrics } from "@/components/ServerOverviewMetrics"
+import { formatRam } from "@/utils/format-ram"
 import { formatBytes } from "@/utils/format-bytes"
 import { cacheProject, useModrinthContent } from "@/hooks/useModrinthContent"
 import { serverEnvironmentLabel } from "@shared/modrinth-server-policy"
@@ -895,13 +899,13 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
     // Whitelist state
     const [whitelist, setWhitelist] = useState<string[]>([])
     const [whitelistInput, setWhitelistInput] = useState("")
-    const [, setWhitelistLoaded] = useState(false)
+    const [whitelistLoaded, setWhitelistLoaded] = useState(false)
     const [whitelistSaving, setWhitelistSaving] = useState(false)
 
     // Banlist state
     const [banlist, setBanlist] = useState<string[]>([])
     const [banlistInput, setBanlistInput] = useState("")
-    const [, setBanlistLoaded] = useState(false)
+    const [banlistLoaded, setBanlistLoaded] = useState(false)
     const [banlistSaving, setBanlistSaving] = useState(false)
 
     // Settings state
@@ -950,16 +954,10 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
     }
 
     // Files state
-    const [files, setFiles] = useState<FileEntry[]>([])
-    const [currentPath, setCurrentPath] = useState("")
-    const [filesLoading, setFilesLoading] = useState(false)
-    const [selectedFilePath, setSelectedFilePath] = useState<string | null>(null)
-    const [selectedFileMeta, setSelectedFileMeta] = useState<FileEntry | null>(null)
-    const [fileContent, setFileContent] = useState("")
-    const [fileLoading, setFileLoading] = useState(false)
-    const [fileSaving, setFileSaving] = useState(false)
-    const [fileError, setFileError] = useState<string | null>(null)
-    const [fileDirty, setFileDirty] = useState(false)
+    const [fileStore] = useState(() => createServerFiles(id))
+    const { files, currentPath, filesLoading, error: listingError } = useStore(fileStore, state => state.listing)
+    const selectedFilePath = useStore(fileStore, state => state.editor.path)
+    const { list: handleLoadFiles, open: handleOpenFile } = fileStore.getState()
 
     // Backup state
     const [backups, setBackups] = useState<BackupEntry[]>([])
@@ -1182,6 +1180,20 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
         return unsubscribe
     }, [id])
 
+    const backupRequest = useRef(0)
+    const loadBackups = useCallback(async () => {
+        const request = ++backupRequest.current
+        setBackupsLoading(true)
+        try {
+            const data = await window.context.getBackups(id)
+            if (request === backupRequest.current) setBackups(data)
+        } catch {
+            if (request === backupRequest.current) setError("Unable to load backups. Refresh to retry.")
+        } finally {
+            if (request === backupRequest.current) setBackupsLoading(false)
+        }
+    }, [id])
+
     // Backup completion subscriber
     useEffect(() => {
         if (!id) return
@@ -1189,6 +1201,7 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
         const unsubscribe = window.context.onBackupCompleted(({ serverId }) => {
             if (serverId === id) {
                 // Backup completed - refresh the list after a short delay
+                if (backupDoneTimer) clearTimeout(backupDoneTimer)
                 backupDoneTimer = setTimeout(() => {
                     setCreatingBackup(false);
                     setBackupPercent(0);
@@ -1202,7 +1215,7 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
             unsubscribe()
             if (backupDoneTimer) clearTimeout(backupDoneTimer)
         }
-    }, [id])
+    }, [id, loadBackups])
 
     // Get local IP on mount
     useEffect(() => {
@@ -1263,20 +1276,26 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
         if (!id) return
         setStarting(true)
         setError(null)
-        useServerStore.getState().applyStatus({ serverId: id, status: "Starting" })
-        const result = await window.context.startServer(id)
-        if (!result.success) {
-            if (result.error !== "Startup cancelled") setError(result.error || "Failed to start server")
-            await refreshServers()
-        } else if (withNgrok) {
-            // Start ngrok tunnel after server starts
-            // The main process reads the current port under the network lock.
-            const ngrokResult = await window.context.startNgrok(id)
-            if (!ngrokResult.success) {
-                setError(ngrokResult.error || "Failed to start ngrok tunnel")
+        try {
+            useServerStore.getState().applyStatus({ serverId: id, status: "Starting" })
+            const result = await window.context.startServer(id)
+            if (!result.success) {
+                if (result.error !== "Startup cancelled") setError(result.error || "Failed to start server")
+                await refreshServers()
+            } else if (withNgrok) {
+                // Start ngrok tunnel after server starts
+                // The main process reads the current port under the network lock.
+                const ngrokResult = await window.context.startNgrok(id)
+                if (!ngrokResult.success) {
+                    setError(ngrokResult.error || "Failed to start ngrok tunnel")
+                }
             }
+        } catch {
+            setError("Could not confirm startup. Check the server status and console.")
+            await refreshServers()
+        } finally {
+            setStarting(false)
         }
-        setStarting(false)
     }
 
     useEffect(() => {
@@ -1285,7 +1304,7 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
         autoStartConsumedRef.current = id
         navigate(`/servers/${id}`, { replace: true })
         void handleStart()
-    }, [shouldAutoStart, id])
+    }, [shouldAutoStart, id, navigate, handleStart])
 
     const handleAcceptEula = async () => {
         if (!id) return
@@ -1401,11 +1420,17 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
         if (!id) return
         setStopping(true)
         setError(null)
-        useServerStore.getState().applyStatus({ serverId: id, status: "Stopping" })
-        const result = await window.context.stopServer(id)
-        if (!result.success) setError(result.error || "Failed to stop server")
-        await refreshServers()
-        setStopping(false)
+        try {
+            useServerStore.getState().applyStatus({ serverId: id, status: "Stopping" })
+            const result = await window.context.stopServer(id)
+            if (!result.success) setError(result.error || "Failed to stop server")
+            await refreshServers()
+        } catch {
+            setError("Could not confirm shutdown. Check the server status.")
+            await refreshServers()
+        } finally {
+            setStopping(false)
+        }
     }
 
     const handleRestart = async () => {
@@ -1413,50 +1438,75 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
         setRestarting(true)
         setError(null)
         
-        // Backend handles ngrok checking and starting internally
-        const result = await window.context.restartServer(id)
-        if (!result.success) {
-            setError(result.error || "Failed to restart server")
+        try {
+            // Backend handles ngrok checking and starting internally
+            const result = await window.context.restartServer(id)
+            if (!result.success) {
+                setError(result.error || "Failed to restart server")
+                await refreshServers()
+            }
+        } catch {
+            setError("Could not confirm the restart. Check the server status.")
             await refreshServers()
+        } finally {
+            setRestarting(false)
         }
-        setRestarting(false)
     }
 
     const handleExport = async () => {
         if (!id) return
         setExporting(true)
         setError(null)
-        const result = await window.context.exportServer(id)
-        if (!result.success && result.error !== "Export cancelled") {
-            setError(result.error || "Failed to export server")
+        try {
+            const result = await window.context.exportServer(id)
+            if (!result.success && result.error !== "Export cancelled") {
+                setError(result.error || "Failed to export server")
+            }
+        } catch {
+            setError("Could not export the server.")
+        } finally {
+            setExporting(false)
         }
-        setExporting(false)
     }
 
     const handleSaveProperties = async () => {
         if (!id) return
         setPropsSaving(true)
-        const result = await window.context.saveServerProperties(id, properties)
-        setPropsSaving(false)
-        if (result.success) {
-            await refreshServers()
-            setPropsSuccess(true)
-            safeTimeout(() => setPropsSuccess(false), 3000)
+        try {
+            const result = await window.context.saveServerProperties(id, properties)
+            if (result.success) {
+                await refreshServers()
+                setPropsSuccess(true)
+                safeTimeout(() => setPropsSuccess(false), 3000)
+            } else {
+                setError(result.error || "Failed to save server properties")
+            }
+        } catch {
+            setError("Could not save server properties.")
+        } finally {
+            setPropsSaving(false)
         }
     }
 
-    const handleLoadWhitelist = async () => {
-        if (!id) return
-        const wl = await window.context.getWhitelist(id)
-        setWhitelist(wl)
-        setWhitelistLoaded(true)
-    }
-
-    const handleLoadBanlist = async () => {
-        if (!id) return
-        const bl = await window.context.getBanlist(id)
-        setBanlist(bl)
-        setBanlistLoaded(true)
+    const handleTabChange = (tab: string) => {
+        setActiveTab(tab)
+        if (tab === "files") void handleLoadFiles(currentPath)
+        if (tab === "settings") void loadBackups()
+        if (tab === "properties" && server.framework !== "Velocity") {
+            if (!properties.length) void handleLoadProperties()
+            if (!whitelistLoaded) {
+                void window.context.getWhitelist(id).then(players => {
+                    setWhitelist(players)
+                    setWhitelistLoaded(true)
+                }).catch(() => setError("Could not load the whitelist. Reopen Properties to retry."))
+            }
+            if (!banlistLoaded) {
+                void window.context.getBanlist(id).then(players => {
+                    setBanlist(players)
+                    setBanlistLoaded(true)
+                }).catch(() => setError("Could not load the banlist. Reopen Properties to retry."))
+            }
+        }
     }
 
     const onContextMenu = (e: React.MouseEvent, entry: FileEntry) => {
@@ -1490,37 +1540,34 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
         setFileDeleteDialogOpen(true);
     }
 
-    const confirmRename = async () => {
-        if (!id || !targetEntry) return;
-        const relativePath = currentPath ? `${currentPath}/${targetEntry.name}` : targetEntry.name;
-        await window.context.renameServerFile(id, relativePath, fileActionInput);
-        handleLoadFiles(currentPath);
-        setFileRenameDialogOpen(false);
-    }
-
-    const confirmDuplicate = async () => {
-        if (!id || !targetEntry) return;
-        const relativePath = currentPath ? `${currentPath}/${targetEntry.name}` : targetEntry.name;
-        await window.context.copyServerFile(id, relativePath, fileActionInput);
-        handleLoadFiles(currentPath);
-        setFileDuplicateDialogOpen(false);
-    }
-
-    const confirmDelete = async () => {
-         if (!id || !targetEntry) return;
-        const relativePath = currentPath ? `${currentPath}/${targetEntry.name}` : targetEntry.name;
-        await window.context.deleteServerFile(id, relativePath);
-        handleLoadFiles(currentPath);
-        setFileDeleteDialogOpen(false);
-    }
-
-    const handleLoadFiles = async (relativePath = "") => {
-        if (!id) return
-        setFilesLoading(true)
-        const entries = await window.context.listServerFiles(id, relativePath)
-        setFiles(entries)
-        setCurrentPath(relativePath)
-        setFilesLoading(false)
+    const changeFile = async (action: "rename" | "copy" | "delete") => {
+        if (!targetEntry) return
+        const path = currentPath ? `${currentPath}/${targetEntry.name}` : targetEntry.name
+        const editor = fileStore.getState().editor
+        const affectsEditor = editor.path === path || editor.path?.startsWith(path + "/")
+        if (action !== "copy" && affectsEditor && (editor.dirty || editor.saving)) {
+            setFileRenameDialogOpen(false)
+            setError("Save the open file or reload it to discard your changes first.")
+            return
+        }
+        try {
+            const result = await (action === "rename" ? window.context.renameServerFile(id, path, fileActionInput)
+                : action === "copy" ? window.context.copyServerFile(id, path, fileActionInput)
+                : window.context.deleteServerFile(id, path))
+            if (!result.success) {
+                setError(result.error || "File operation failed")
+                return
+            }
+            if (action !== "copy") fileStore.getState().forget(path)
+            const listing = fileStore.getState().listing
+            if (!listing.filesLoading && currentPath === listing.currentPath) void handleLoadFiles(currentPath)
+        } catch {
+            setError("Could not confirm the file operation. Refresh the folder before retrying.")
+        } finally {
+            setFileRenameDialogOpen(false)
+            setFileDuplicateDialogOpen(false)
+            setFileDeleteDialogOpen(false)
+        }
     }
 
     const handleNavigateFile = (entry: FileEntry) => {
@@ -1540,54 +1587,6 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
         handleLoadFiles(parts.join("/"))
     }
 
-    const ALLOWED_EXTENSIONS = [
-        ".txt", ".json", ".yml", ".yaml", ".properties", ".log", ".md", ".toml", ".sh", ".bat", ".xml", ".ini", ".cfg", ".conf"
-    ];
-
-    const handleOpenFile = async (filePath: string, entry?: FileEntry) => {
-        if (!id) return
-
-        const ext = filePath.substring(filePath.lastIndexOf(".")).toLowerCase();
-        const isText = ALLOWED_EXTENSIONS.includes(ext) || !filePath.includes("."); // Allowed known extensions or no extension (often config files)
-        
-        // Explicitly block binaries
-        const BLOCKED_EXTENSIONS = [".jar", ".zip", ".exe", ".dat", ".lock", ".gz", ".tar"];
-        if (BLOCKED_EXTENSIONS.includes(ext)) {
-            setFileError("Cannot open binary files in the editor.");
-            return;
-        }
-
-        if (!isText && !confirm("This file type might not be text. Open anyway?")) {
-            return;
-        }
-
-        setFileError(null)
-        setFileLoading(true)
-        const result = await window.context.readServerFile(id, filePath)
-        setFileLoading(false)
-        if (!result.success) {
-            setFileError(result.error || "Unable to read file")
-            return
-        }
-        setSelectedFilePath(filePath)
-        setSelectedFileMeta(entry || null)
-        setFileContent(result.content ?? "")
-        setFileDirty(false)
-    }
-
-    const handleSaveFile = async () => {
-        if (!id || !selectedFilePath) return
-        setFileSaving(true)
-        const result = await window.context.writeServerFile(id, selectedFilePath, fileContent)
-        setFileSaving(false)
-        if (!result.success) {
-            setFileError(result.error || "Unable to save file")
-            return
-        }
-        setFileDirty(false)
-        await handleLoadFiles(currentPath)
-    }
-
     const formatFileSize = (bytes: number) => {
         if (bytes === 0) return "-"
         if (bytes < 1024) return `${bytes} B`
@@ -1597,31 +1596,29 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
 
     const pathSegments = currentPath.split("/").filter(Boolean)
 
-    const handleSaveWhitelist = async () => {
-        if (!id) return
-        setWhitelistSaving(true)
-        const result = await window.context.saveWhitelist(id, whitelist)
-        setWhitelistSaving(false)
-        if (!result.success) {
-            setError(result.error || "Failed to save whitelist")
+    const savePlayerList = async (type: "whitelist" | "banlist") => {
+        if (type === "whitelist" ? !whitelistLoaded : !banlistLoaded) {
+            setError("Wait for the player list to load before saving.")
             return
         }
-        if (isOnline) {
-            window.context.sendCommand(id, "whitelist reload")
-        }
-    }
-
-    const handleSaveBanlist = async () => {
-        if (!id) return
-        setBanlistSaving(true)
-        const result = await window.context.saveBanlist(id, banlist)
-        setBanlistSaving(false)
-        if (!result.success) {
-            setError(result.error || "Failed to save banlist")
-            return
-        }
-        if (isOnline) {
-            window.context.sendCommand(id, "banlist reload")
+        const setSaving = type === "whitelist" ? setWhitelistSaving : setBanlistSaving
+        setSaving(true)
+        try {
+            const result = type === "whitelist"
+                ? await window.context.saveWhitelist(id, whitelist)
+                : await window.context.saveBanlist(id, banlist)
+            if (!result.success) {
+                setError(result.error || "Failed to save " + type)
+                return
+            }
+            if (isOnline) {
+                const reload = await window.context.sendCommand(id, type + " reload").catch(() => null)
+                if (!reload?.success) setError("Saved " + type + " but the reload command could not be sent.")
+            }
+        } catch {
+            setError("Could not save " + type)
+        } finally {
+            setSaving(false)
         }
     }
 
@@ -1792,34 +1789,39 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
             ramOption === "custom"
                 ? parseInt(customRamMB, 10) || 0
                 : parseInt(ramOption, 10)
-        if (effectiveRam < 512) return
+        if (!Number.isInteger(effectiveRam) || effectiveRam < 512) {
+            setError("Enter at least 512 MB of memory.")
+            return
+        }
+        const interval = Number(backupInterval)
+        if (autoBackupEnabled && (!Number.isInteger(interval) || interval < 1 || interval > 168)) {
+            setError("Enter a backup interval from 1 to 168 hours.")
+            return
+        }
 
         setSettingsSaving(true)
-        const result = await window.context.updateServerSettings(id, {
-            ramMB: effectiveRam,
-            javaPath: javaPath.trim(),
-            backupConfig: {
-                enabled: autoBackupEnabled,
-                intervalHours: parseInt(backupInterval),
-                lastBackupAt: server?.backupConfig?.lastBackupAt
+        try {
+            const result = await window.context.updateServerSettings(id, {
+                ramMB: effectiveRam,
+                javaPath: javaPath.trim(),
+                backupConfig: {
+                    enabled: autoBackupEnabled,
+                    intervalHours: autoBackupEnabled ? interval : server.backupConfig?.intervalHours ?? 24,
+                    lastBackupAt: server?.backupConfig?.lastBackupAt
+                }
+            })
+            if (result.success) {
+                await refreshServers()
+                setSettingsSuccess(true)
+                safeTimeout(() => setSettingsSuccess(false), 3000)
+            } else {
+                setError(result.error || "Failed to save settings")
             }
-        })
-        setSettingsSaving(false)
-        if (result.success) {
-            await refreshServers()
-            setSettingsSuccess(true)
-            safeTimeout(() => setSettingsSuccess(false), 3000)
-        } else {
-            setError(result.error || "Failed to save settings")
+        } catch {
+            setError("Could not save settings.")
+        } finally {
+            setSettingsSaving(false)
         }
-    }
-
-    const loadBackups = async () => {
-        if (!id) return
-        setBackupsLoading(true)
-        const data = await window.context.getBackups(id)
-        setBackups(data)
-        setBackupsLoading(false)
     }
 
     const handleCreateBackup = async () => {
@@ -2085,15 +2087,15 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
             )}
 
             {/* Tabs */}
-            <Tabs value={activeTab} onValueChange={setActiveTab} className="flex flex-col">
+            <Tabs value={activeTab} onValueChange={handleTabChange} className="flex flex-col">
                 <div className="px-8 border-b border-border">
                     <TabsList>
                         <TabsTrigger value="overview">Overview</TabsTrigger>
                         <TabsTrigger value="library">Content</TabsTrigger>
                         {server.framework==="Velocity" && <TabsTrigger value="network">Network</TabsTrigger>}
-                        <TabsTrigger value="files" onClick={() => handleLoadFiles(currentPath)}>Files</TabsTrigger>
-                        <TabsTrigger value="settings" onClick={loadBackups}>Settings</TabsTrigger>
-                        <TabsTrigger value="properties" onClick={() => { if(server.framework!=="Velocity"){handleLoadProperties(); handleLoadWhitelist(); handleLoadBanlist();} }}>Properties</TabsTrigger>
+                        <TabsTrigger value="files">Files</TabsTrigger>
+                        <TabsTrigger value="settings">Settings</TabsTrigger>
+                        <TabsTrigger value="properties">Properties</TabsTrigger>
                         {server.framework !== "Velocity" && <TabsTrigger value="analytics">Analytics</TabsTrigger>}
                     </TabsList>
                 </div>
@@ -2229,8 +2231,8 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
                                 <Button
                                     size="sm"
                                     className="bg-primary text-primary-foreground hover:bg-primary/90"
-                                    onClick={handleSaveWhitelist}
-                                    disabled={whitelistSaving}
+                                    onClick={() => void savePlayerList("whitelist")}
+                                    disabled={!whitelistLoaded || whitelistSaving}
                                 >
                                     {whitelistSaving ? (
                                         <Spinner className="mr-1" />
@@ -2243,6 +2245,7 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
                             <CardContent className="flex flex-col gap-3">
                                 <div className="flex gap-2">
                                     <Input
+                                        disabled={!whitelistLoaded}
                                         value={whitelistInput}
                                         onChange={(e) =>
                                             setWhitelistInput(e.target.value)
@@ -2285,7 +2288,7 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
                                             className="flex items-center justify-between rounded-lg bg-muted/50 border border-border px-3 py-1.5 text-xs"
                                         >
                                             <span>{player}</span>
-                                            <button
+                                            <button aria-label={"Remove " + player + " from whitelist"}
                                                 className="text-muted-foreground/60 hover:text-rose-400 transition"
                                                 onClick={() =>
                                                     setWhitelist((prev) =>
@@ -2323,8 +2326,8 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
                                 <Button
                                     size="sm"
                                     className="bg-primary text-primary-foreground hover:bg-primary/90"
-                                    onClick={handleSaveBanlist}
-                                    disabled={banlistSaving}
+                                    onClick={() => void savePlayerList("banlist")}
+                                    disabled={!banlistLoaded || banlistSaving}
                                 >
                                     {banlistSaving ? (
                                         <Spinner className="mr-1" />
@@ -2337,6 +2340,7 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
                             <CardContent className="flex flex-col gap-3">
                                 <div className="flex gap-2">
                                     <Input
+                                        disabled={!banlistLoaded}
                                         value={banlistInput}
                                         onChange={(e) =>
                                             setBanlistInput(e.target.value)
@@ -2379,7 +2383,7 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
                                             className="flex items-center justify-between rounded-lg bg-muted/50 border border-border px-3 py-1.5 text-xs"
                                         >
                                             <span>{player}</span>
-                                            <button
+                                            <button aria-label={"Remove " + player + " from banlist"}
                                                 className="text-muted-foreground/60 hover:text-rose-400 transition"
                                                 onClick={() =>
                                                     setBanlist((prev) =>
@@ -2511,7 +2515,9 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
                                                     role="button"
                                                     tabIndex={0}
                                                     onKeyDown={(e) => {
-                                                        if (e.key === "Enter") handleOpenModrinthDetails(hit)
+                                                        if (e.target !== e.currentTarget || (e.key !== "Enter" && e.key !== " ")) return
+                                                        e.preventDefault()
+                                                        void handleOpenModrinthDetails(hit)
                                                     }}
                                                 >
                                                     {/* Left: Icon Frame */}
@@ -2763,7 +2769,9 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
                                                     onMouseEnter={() => handlePrefetchModrinthDetails(entry.projectId)}
                                                     onFocus={() => handlePrefetchModrinthDetails(entry.projectId)}
                                                     onKeyDown={(e) => {
-                                                        if (e.key === "Enter") handleOpenModrinthDetails(entry)
+                                                        if (e.target !== e.currentTarget || (e.key !== "Enter" && e.key !== " ")) return
+                                                        e.preventDefault()
+                                                        void handleOpenModrinthDetails(entry)
                                                     }}
                                                 >
                                                     <div className="flex items-center gap-3 min-w-0">
@@ -2846,6 +2854,7 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
                                     <Button
                                         variant="ghost"
                                         size="sm"
+                                        aria-label="Refresh folder"
                                         onClick={() => handleLoadFiles(currentPath)}
                                     >
                                         <RefreshCw className="h-4 w-4" />
@@ -2869,7 +2878,7 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
                                         root
                                     </button>
                                     {pathSegments.map((segment, i) => (
-                                        <span key={i} className="flex items-center gap-1">
+                                        <span key={pathSegments.slice(0, i + 1).join("/")} className="flex items-center gap-1">
                                             <ChevronRight className="h-3 w-3 text-muted-foreground/60" />
                                             <button
                                                 className="text-primary hover:underline"
@@ -2885,6 +2894,7 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
                                     ))}
                                 </div>
 
+                                {listingError && <p role="alert" className="mb-2 text-sm text-destructive">{listingError}</p>}
                                 {filesLoading ? (
                                     <div className="flex items-center justify-center py-12">
                                         <Spinner className="text-primary" />
@@ -2893,7 +2903,7 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
                                     <div className="flex flex-col gap-1 max-h-[520px] overflow-auto">
                                         {/* Go up (..) */}
                                         {currentPath && (
-                                            <button
+                                            <button aria-label="Go to parent folder"
                                                 className="flex items-center gap-3 rounded-lg px-3 py-2 text-left transition hover:bg-muted/50"
                                                 onClick={handleNavigateUp}
                                             >
@@ -2951,84 +2961,7 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
                             </CardContent>
                         </Card>
 
-                        <Card>
-                            <CardHeader className="flex flex-row items-center justify-between">
-                                <div>
-                                    <CardTitle>Quick Editor</CardTitle>
-                                    <CardDescription>
-                                        Edit server files without leaving the app
-                                    </CardDescription>
-                                </div>
-                                <div className="flex items-center gap-2">
-                                    <Button
-                                        variant="ghost"
-                                        size="sm"
-                                        onClick={() => selectedFilePath && handleOpenFile(selectedFilePath, selectedFileMeta || undefined)}
-                                        disabled={!selectedFilePath || fileLoading}
-                                    >
-                                        <RefreshCw className="h-4 w-4" />
-                                    </Button>
-                                    <Button
-                                        className="bg-primary text-primary-foreground hover:bg-primary/90"
-                                        size="sm"
-                                        onClick={handleSaveFile}
-                                        disabled={!selectedFilePath || !fileDirty || fileSaving}
-                                    >
-                                        {fileSaving ? <Spinner className="mr-2" /> : <Save className="h-4 w-4 mr-1" />}
-                                        Save
-                                    </Button>
-                                </div>
-                            </CardHeader>
-                            <CardContent>
-                                {fileError && (
-                                    <Alert className="mb-4 border-destructive/30 bg-destructive/10">
-                                        <AlertTitle className="text-destructive">Editor error</AlertTitle>
-                                        <AlertDescription className="text-destructive/80">
-                                            {fileError}
-                                        </AlertDescription>
-                                    </Alert>
-                                )}
-                                {!selectedFilePath ? (
-                                    <div className="flex flex-col items-center justify-center gap-2 py-10 text-muted-foreground text-sm">
-                                        <FileText className="h-5 w-5" />
-                                        <span>Select a file to start editing</span>
-                                    </div>
-                                ) : (
-                                    <div className="flex flex-col gap-3">
-                                        <div className="flex items-center justify-between text-xs text-muted-foreground">
-                                            <span className="truncate">{selectedFilePath}</span>
-                                            {selectedFileMeta && (
-                                                <span>
-                                                    {formatFileSize(selectedFileMeta.size)}
-                                                </span>
-                                            )}
-                                        </div>
-                                        <div className="console-surface rounded-xl border border-border">
-                                            {fileLoading ? (
-                                                <div className="flex items-center justify-center py-16">
-                                                    <Spinner className="text-primary" />
-                                                </div>
-                                            ) : (
-                                                <textarea
-                                                    value={fileContent}
-                                                    onChange={(e) => {
-                                                        setFileContent(e.target.value)
-                                                        setFileDirty(true)
-                                                    }}
-                                                    spellCheck={false}
-                                                    className="h-[360px] w-full resize-none bg-transparent p-3 text-xs font-mono text-foreground/90 outline-none select-text"
-                                                />
-                                            )}
-                                        </div>
-                                        {fileDirty && (
-                                            <div className="text-[11px] text-primary">
-                                                Unsaved changes
-                                            </div>
-                                        )}
-                                    </div>
-                                )}
-                            </CardContent>
-                        </Card>
+                    <QuickEditor store={fileStore} />
                     </div>
 
                     {/* File Context Menu & Modals */}
@@ -3059,7 +2992,7 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
                             />
                             <div className="flex justify-end gap-2 mt-4">
                                 <Button variant="ghost" onClick={() => setFileRenameDialogOpen(false)}>Cancel</Button>
-                                <Button className="bg-primary text-primary-foreground hover:bg-primary/90" onClick={confirmRename}>Rename</Button>
+                                <Button className="bg-primary text-primary-foreground hover:bg-primary/90" onClick={() => void changeFile("rename")}>Rename</Button>
                             </div>
                         </DialogContent>
                     </Dialog>
@@ -3077,7 +3010,7 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
                             />
                             <div className="flex justify-end gap-2 mt-4">
                                 <Button variant="ghost" onClick={() => setFileDuplicateDialogOpen(false)}>Cancel</Button>
-                                <Button className="bg-primary text-primary-foreground hover:bg-primary/90" onClick={confirmDuplicate}>Duplicate</Button>
+                                <Button className="bg-primary text-primary-foreground hover:bg-primary/90" onClick={() => void changeFile("copy")}>Duplicate</Button>
                             </div>
                         </DialogContent>
                     </Dialog>
@@ -3093,7 +3026,7 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
                             </AlertDialogHeader>
                             <AlertDialogFooter>
                                 <AlertDialogCancel className="border-border bg-muted/50 text-foreground hover:bg-muted/50 hover:text-foreground">Cancel</AlertDialogCancel>
-                                <AlertDialogAction onClick={confirmDelete} className="bg-destructive text-destructive-foreground hover:bg-destructive/90">Delete</AlertDialogAction>
+                                <AlertDialogAction onClick={() => void changeFile("delete")} className="bg-destructive text-destructive-foreground hover:bg-destructive/90">Delete</AlertDialogAction>
                             </AlertDialogFooter>
                         </AlertDialogContent>
                     </AlertDialog>
@@ -3148,7 +3081,7 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
                                         : "Settings saved. RAM changes will apply on next server start."}
                                 </AlertDescription>
                                 <AlertAction>
-                                    <Button variant="ghost" size="icon" className="-mt-2 -mr-2 h-8 w-8 text-primary/60 hover:text-primary" onClick={() => setSettingsSuccess(false)}>
+                                    <Button aria-label="Dismiss saved settings message" variant="ghost" size="icon" className="-mt-2 -mr-2 h-8 w-8 text-primary/60 hover:text-primary" onClick={() => setSettingsSuccess(false)}>
                                         <X className="h-4 w-4" />
                                     </Button>
                                 </AlertAction>
@@ -3250,9 +3183,9 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
                                 <CardContent className="flex flex-col gap-6">
                                     <div className="grid gap-3">
                                         <div className="flex items-center gap-2">
-                                            <label className="text-[12.5px] font-medium text-muted-foreground">
+                                            <span id="ram-label" className="text-[12.5px] font-medium text-muted-foreground">
                                                 Allocated Memory (RAM)
-                                            </label>
+                                            </span>
                                             <TooltipProvider>
                                                 <Tooltip>
                                                     <TooltipTrigger asChild>
@@ -3271,7 +3204,7 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
                                                 value={ramOption}
                                                 onValueChange={setRamOption}
                                             >
-                                                <SelectTrigger className="w-[180px]">
+                                                <SelectTrigger aria-labelledby="ram-label" className="w-[180px]">
                                                     <SelectValue />
                                                 </SelectTrigger>
                                                 <SelectContent>
@@ -3283,7 +3216,7 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
                                             </Select>
                                             {ramOption === "custom" && (
                                                 <div className="flex-1 flex items-center gap-2">
-                                                    <Input
+                                                    <Input aria-label="Custom memory in MB"
                                                         type="number"
                                                         min={512}
                                                         max={maxRamMB}
@@ -3299,10 +3232,10 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
                                         </div>
                                     </div>
                                     <div className="grid gap-3">
-                                        <label className="text-[12.5px] font-medium text-muted-foreground">
+                                        <label htmlFor="server-java" className="text-[12.5px] font-medium text-muted-foreground">
                                             Java Executable
                                         </label>
-                                        <Input
+                                        <Input id="server-java"
                                             placeholder="System default (java)"
                                             value={javaPath}
                                             onChange={(e) => setJavaPath(e.target.value)}
@@ -3361,11 +3294,11 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
                                     </div>
                                     {autoBackupEnabled && (
                                         <div className="grid gap-2">
-                                            <label className="text-[12.5px] font-medium text-muted-foreground">
+                                            <label htmlFor="backup-hours" className="text-[12.5px] font-medium text-muted-foreground">
                                                 Interval
                                             </label>
                                             <div className="flex items-center gap-2">
-                                                <Input
+                                                <Input id="backup-hours"
                                                     type="number"
                                                     min={1}
                                                     max={168}
@@ -3411,7 +3344,7 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
                                             {/* Progress Bar */}
                                             <div className="w-full bg-muted rounded-full h-2.5">
                                                 <div
-                                                    className="bg-primary h-2.5 rounded-full transition-all duration-300"
+                                                    className="bg-primary h-2.5 rounded-full transition-[width] motion-reduce:transition-none duration-300"
                                                     style={{ width: `${Math.max(0, backupPercent)}%` }}
                                                 ></div>
                                             </div>
@@ -3468,7 +3401,7 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
                                         {backups.length} snapshot{backups.length !== 1 ? 's' : ''} available
                                     </CardDescription>
                                 </div>
-                                <Button variant="ghost" size="icon" onClick={loadBackups} disabled={backupsLoading}>
+                                <Button aria-label="Refresh backups" variant="ghost" size="icon" onClick={loadBackups} disabled={backupsLoading}>
                                     <RefreshCw className={`h-4 w-4 ${backupsLoading ? "animate-spin" : ""}`} />
                                 </Button>
                             </CardHeader>
@@ -3485,7 +3418,7 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
                                 ) : (
                                     <div className="flex flex-col gap-2 max-h-[300px] overflow-auto pr-2 custom-scrollbar">
                                         {backups.map((backup) => (
-                                            <div key={backup.filename} className="flex items-center justify-between p-3 rounded-lg bg-muted/50 border border-border group hover:border-border transition-all">
+                                            <div key={backup.filename} className="flex items-center justify-between p-3 rounded-lg bg-muted/50 border border-border group hover:border-border transition-colors">
                                                 <div className="flex items-center gap-3">
                                                     <div className={`h-8 w-8 rounded-md flex items-center justify-center ${backup.type === 'auto' ? 'bg-[hsl(var(--chart-3))]/10 text-[hsl(var(--chart-3))]' : 'bg-primary/10 text-primary'}`}>
                                                         {backup.type === 'auto' ? <Clock className="h-4 w-4" /> : <Archive className="h-4 w-4" />}
@@ -3503,7 +3436,7 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
                                                     <TooltipProvider>
                                                         <Tooltip>
                                                             <TooltipTrigger asChild>
-                                                                <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => setBackupActionTarget({ kind: "restore", backup })}>
+                                                                <Button aria-label={"Restore " + backup.filename} variant="ghost" size="icon" className="h-7 w-7" onClick={() => setBackupActionTarget({ kind: "restore", backup })}>
                                                                     <RefreshCw className="h-3.5 w-3.5" />
                                                                 </Button>
                                                             </TooltipTrigger>
@@ -3513,7 +3446,7 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
                                                     <TooltipProvider>
                                                         <Tooltip>
                                                             <TooltipTrigger asChild>
-                                                                <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive/70 hover:text-destructive hover:bg-destructive/10" onClick={() => setBackupActionTarget({ kind: "delete", backup })}>
+                                                                <Button aria-label={"Delete " + backup.filename} variant="ghost" size="icon" className="h-7 w-7 text-destructive/70 hover:text-destructive hover:bg-destructive/10" onClick={() => setBackupActionTarget({ kind: "delete", backup })}>
                                                                     <Trash2 className="h-3.5 w-3.5" />
                                                                 </Button>
                                                             </TooltipTrigger>
@@ -4026,10 +3959,10 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
                         </AlertDialogDescription>
                     </AlertDialogHeader>
                     <div className="space-y-3 py-4">
-                        <label className="text-sm font-medium text-foreground/80">
+                        <label htmlFor="ngrok-token" className="text-sm font-medium text-foreground/80">
                             Ngrok Authtoken <span className="text-destructive">*</span>
                         </label>
-                        <Input
+                        <Input id="ngrok-token"
                             type="password"
                             placeholder="Enter your ngrok authtoken"
                             value={ngrokAuthtoken}
@@ -4102,7 +4035,7 @@ function ServerDetailSession({ server }: { server: ServerRecord }) {
                                     <>
                                         <div className="h-2 w-full rounded-full bg-muted/50 overflow-hidden">
                                             <div
-                                                className="h-full bg-primary rounded-full transition-all duration-300"
+                                                className="h-full bg-primary rounded-full transition-[width] motion-reduce:transition-none duration-300"
                                                 style={{ width: `${ngrokInstallProgress}%` }}
                                             />
                                         </div>

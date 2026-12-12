@@ -1,5 +1,6 @@
 import { memo } from "react"
 import { DitherMetricTile } from "@/components/DitherMetricTile"
+import { formatRam } from "@/utils/format-ram"
 import { formatBytes } from "@/utils/format-bytes"
 import { useServerStore } from "@/stores/serverStore"
 import type { ServerRuntimeStatus } from "@shared/types"
@@ -11,12 +12,6 @@ interface MetricProps {
     currentStatus: ServerRuntimeStatus
     diskUsage: number | null
     diskUsageLoading: boolean
-}
-
-export function formatRam(ramMB: number) {
-    if (ramMB >= 1024 && ramMB % 1024 === 0) return `${ramMB / 1024} GB`
-    if (ramMB >= 1024) return `${(ramMB / 1024).toFixed(1)} GB`
-    return `${ramMB} MB`
 }
 
 function isValue(value: number | null): value is number {

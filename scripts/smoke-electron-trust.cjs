@@ -78,6 +78,35 @@ async function verify(window) {
   })()`);
   assert.equal(times.length, 5);
   console.log("Verified five server views with distinct ports and offline consoles (ms):", times);
+
+  const editor = await contents.executeJavaScript(`(async () => {
+    const until = async (find) => {
+      const deadline = performance.now() + 5000;
+      while (performance.now() < deadline) {
+        const node = find();
+        if (node) return node;
+        await new Promise(resolve => setTimeout(resolve, 25));
+      }
+      throw new Error("Missing file explorer or editor");
+    };
+    const activate = async name => {
+      const trigger = await until(() => Array.from(document.querySelectorAll("main [role=tab]"))
+        .find(node => node.textContent === name));
+      trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    };
+    await activate("Files");
+    const file = await until(() => Array.from(document.querySelectorAll("main button"))
+      .find(node => node.textContent.includes("server.properties")));
+    file.click();
+    const getInput = () => document.querySelector('main textarea[aria-label="Edit server.properties"]');
+    const before = (await until(getInput)).value;
+    await activate("Overview");
+    await until(() => document.querySelector("main [data-console-input]"));
+    await activate("Files");
+    return [before, (await until(getInput)).value];
+  })()`);
+  assert.deepEqual(editor, ["server-port=25581\n", "server-port=25581\n"]);
+  console.log("Keyboard tab switching and Quick Editor fixture verified");
   await contents.executeJavaScript("location.hash = '#/servers'; void 0");
 
   // A non-registered WebContents with the same preload must still be denied.
