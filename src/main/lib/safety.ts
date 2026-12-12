@@ -144,7 +144,7 @@ export async function renameWithoutOverwrite(source: string, destination: string
 
 
 /** Prevent reading or editing an alias to a file outside the managed directory. */
-export async function assertRegularServerFile(file: string): Promise<Awaited<ReturnType<typeof fs.lstat>>> {
+export async function assertRegularServerFile(file: string) {
   const stat = await fs.lstat(file);
   if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink > 1) {
     throw new Error("Cannot access a non-regular or multiply-linked file");

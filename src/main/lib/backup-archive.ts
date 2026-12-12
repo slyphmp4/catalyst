@@ -47,7 +47,7 @@ export async function createBackupArchive(serverPath: string, outputPath: string
   let lastPercent = 0;
   let processedFiles = 0;
   archive.on("entry", entry => {
-    if (entry.type !== "directory") processedFiles++;
+    if (!entry.name.endsWith("/")) processedFiles++;
   });
   archive.on("progress", progress => {
     const processedSize = progress.fs.processedBytes;
@@ -65,7 +65,7 @@ export async function createBackupArchive(serverPath: string, outputPath: string
       if (current.isSymbolicLink() || (entry.directory ? !current.isDirectory() : !current.isFile() || current.nlink > 1)) {
         throw new Error("Backup source changed: " + entry.source);
       }
-      if (entry.directory) archive.append(Buffer.alloc(0), { name: entry.name + "/", type: "directory" });
+      if (entry.directory) archive.append(Buffer.alloc(0), { name: entry.name + "/" });
       else archive.file(entry.source, { name: entry.name });
     }
     await Promise.all([archive.finalize(), finished]);
