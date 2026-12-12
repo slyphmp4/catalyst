@@ -666,7 +666,7 @@ async function installVersionWithDependencies(
         projectType: request.projectType,
         loader: request.loader,
         gameVersion: request.gameVersion,
-        versionId: dependency.version_id,
+        versionId: dependency.version_id ?? undefined,
         title: dependencyProject?.title ?? dependencyProjectId,
         slug: dependencyProject?.slug,
         iconUrl: dependencyProject?.iconUrl,
