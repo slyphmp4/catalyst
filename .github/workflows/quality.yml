@@ -52,6 +52,10 @@ jobs:
         env:
           CATALYST_MODRINTH_LIVE_TEST: '1'
         run: npm run test:unit -- --run src/renderer/src/__test__/modrinth-live.test.ts
+      - name: Install genuine managed Java and initialize Minecraft server
+        env:
+          CATALYST_JAVA_LIVE_TEST: '1'
+        run: npm run test:unit -- --run src/renderer/src/__test__/java-live.test.ts
       - name: Verify extraction of genuine Temurin JDK archives
         if: runner.os == 'Linux'
         shell: bash

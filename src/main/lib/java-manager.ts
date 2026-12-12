@@ -125,6 +125,8 @@ export async function discoverInstalledJavas(): Promise<Array<{ path: string; ve
   // Add catalyst-managed runtimes
   if (existsSync(RUNTIMES_DIR)) {
     try {
+        const root = await fs.lstat(RUNTIMES_DIR);
+        if (!root.isDirectory() || root.isSymbolicLink()) throw new Error("Unsafe runtime directory");
         const runtimes = await fs.readdir(RUNTIMES_DIR);
         for (const r of runtimes) {
             if (!/^java-\d+$/.test(r)) continue;
@@ -222,16 +224,37 @@ async function installJavaRuntime(version: number, onProgress: RuntimeProgress):
     return bestMatch.path;
   }
 
-  const runtimePath = path.join(RUNTIMES_DIR, "java-" + version);
+  return installManagedJavaRuntime(version, RUNTIMES_DIR, onProgress);
+}
+
+/** Install an exact Java major in the managed runtime directory, without consulting system Java. */
+export async function installManagedJavaRuntime(version: number, runtimeDirectory: string, onProgress: RuntimeProgress = () => {}): Promise<string> {
+  if (!Number.isInteger(version) || version < 8 || version > 100) throw new Error("Invalid Java runtime version");
+  const runtimePath = path.join(runtimeDirectory, "java-" + version);
   const executableName = process.platform === "win32" ? "java.exe" : "java";
   let staging: string | undefined;
   let preserve = false;
   try {
-    await fs.mkdir(RUNTIMES_DIR, { recursive: true });
-    const root = await fs.lstat(RUNTIMES_DIR);
+    await fs.mkdir(runtimeDirectory, { recursive: true });
+    const root = await fs.lstat(runtimeDirectory);
     if (!root.isDirectory() || root.isSymbolicLink()) throw new Error("Unsafe runtime directory");
+    const existing = await fs.lstat(runtimePath).catch(error => {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw error;
+    });
+    if (existing) {
+      if (!existing.isDirectory() || existing.isSymbolicLink()) throw new Error("Unsafe existing managed runtime");
+      const home = await findJdkHome(runtimePath);
+      if (home) {
+        const bin = path.join(home, "bin", executableName);
+        if (await getJavaVersion(bin) === version) {
+          onProgress("discovering", 100);
+          return bin;
+        }
+      }
+    }
     // Install privately; discovery ignores directories that are not named java-N.
-    staging = await fs.mkdtemp(path.join(RUNTIMES_DIR, ".install-java-" + version + "-"));
+    staging = await fs.mkdtemp(path.join(runtimeDirectory, ".install-java-" + version + "-"));
     const archivePath = path.join(staging, process.platform === "win32" ? "runtime.zip" : "runtime.tar.gz");
     const extracted = path.join(staging, "extracted");
     await fs.mkdir(extracted);
