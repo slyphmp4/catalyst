@@ -1,0 +1,138 @@
+// Run with Node after npm run build. Each Electron process uses a disposable, offline profile.
+const fs = require("node:fs");
+const path = require("node:path");
+const os = require("node:os");
+const { spawnSync } = require("node:child_process");
+const assert = require("node:assert/strict");
+const { setTimeout: wait } = require("node:timers/promises");
+
+function prepare(profile) {
+  const serverPath = path.join(profile, "servers", "sample");
+  const directory = path.join(serverPath, "plugins", "CatalystAnalytics", "data");
+  fs.mkdirSync(directory, { recursive: true });
+  const timestamp = "2026-01-02T03:04:05Z";
+  const record = {
+    id: "sample", name: "Meadow", framework: "Purpur", version: "1.21.1", serverPath,
+    ramMB: 2048, players: "0/20", status: "Offline", createdAt: timestamp,
+    analyticsEnabled: true, eulaAccepted: false,
+  };
+  fs.writeFileSync(path.join(profile, "servers.json"), JSON.stringify([record]));
+  fs.writeFileSync(path.join(profile, "ai_assistant_settings.json"), JSON.stringify({ onboardingCompleted: true }));
+  fs.writeFileSync(path.join(serverPath, "server.properties"), "server-port=25568\n");
+  const samples = (map) => Array.from({ length: 7200 }, (_, i) => ({
+    timestamp: new Date(Date.parse(timestamp) + i * 30000).toISOString(), ...map(i),
+  }));
+  const data = {
+    overview: {
+      currentOnline: 12, peakOnline: 40, uniquePlayers: 12000, totalJoins: 24000,
+      newPlayers: 5, returningPlayers: 11995, averagePlayTimeSeconds: 10000,
+      currentTps: 19.8, currentMspt: 7, memoryUsedMB: 1024, memoryMaxMB: 2048,
+      totalDeaths: 100, totalKills: 80, totalChatMessages: 400, totalCommandsExecuted: 300,
+      totalBlocksPlaced: 100, totalBlocksBroken: 300, hourlyJoins: { 0: 6, 1: 8, 2: 12, 3: 4 },
+    },
+    players: Array.from({ length: 12000 }, (_, i) => ({
+      uuid: String(i), name: "Sample" + i, online: i < 12, totalPlayTimeSeconds: i * 100,
+      firstJoin: timestamp, lastJoin: timestamp, joinCount: 2, chatMessages: 20, deaths: 0,
+      clientBrand: i % 2 ? "vanilla" : "fabric", kills: 1, commandsExecuted: 3, blocksPlaced: 4, blocksBroken: 5,
+    })),
+    lastUpdated: timestamp, clients: [], versions: [], operatingSystems: [],
+    timeline: samples(i => ({ players: i % 17 })), tps: samples(i => ({ tps: 20 - i % 3 })),
+    mspt: samples(i => ({ mspt: i % 40 })), memory: samples(i => ({ usedMB: 500 + i % 600, maxMB: 2048 })),
+  };
+  fs.writeFileSync(path.join(directory, "analytics.json"), JSON.stringify(data));
+}
+
+if (!process.versions.electron) {
+  const electron = require("electron");
+  for (let i = 0; i < 3; i++) {
+    const profile = fs.mkdtempSync(path.join(os.tmpdir(), "catalyst-profile-"));
+    try {
+      prepare(profile);
+      const child = spawnSync(electron, [__filename, profile, String(i)], { stdio: "inherit", timeout: 60000 });
+      if (child.status !== 0) throw child.error || new Error("Desktop profiling failed: " + child.status);
+    } finally {
+      fs.rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
+    }
+  }
+} else {
+  const { app } = require("electron");
+  const profile = process.argv[2];
+  const iteration = Number(process.argv[3]);
+  app.setPath("userData", profile);
+  app.setPath("sessionData", profile);
+  delete process.env.ELECTRON_RENDERER_URL;
+  const report = { iteration };
+  const elapsed = () => Math.round(process.uptime() * 1000);
+
+  async function measure(window) {
+    const view = window.webContents;
+    const run = script => view.executeJavaScript(script);
+    const until = async expr => {
+      const start = elapsed();
+      while (!(await run("Boolean(" + expr + ")"))) {
+        if (elapsed() - start > 10000) throw new Error("Missing UI: " + expr + " " + await run("document.body.innerText.slice(0,200)"));
+        await wait(20);
+      }
+    };
+    const rss = () => {
+      const metrics = app.getAppMetrics();
+      const tracked = metrics.filter(m => m.pid === process.pid || m.pid === view.getOSProcessId());
+      return Math.round(tracked.reduce((total, m) => total + m.memory.workingSetSize, 0) / 1024);
+    };
+    const capture = async (label, selector) => {
+      const bounds = await run(`(() => {
+        const node = document.querySelector('${selector}');
+        const rect = node.getBoundingClientRect();
+        const x = Math.max(0, Math.floor(rect.left) - 12);
+        const y = Math.max(0, Math.floor(rect.top) - 12);
+        return { x, y, width: Math.min(innerWidth - x, Math.ceil(rect.width) + 24),
+          height: Math.min(innerHeight - y, Math.ceil(rect.height) + 24) };
+      })()`);
+      const img = await view.capturePage(bounds);
+      const jpg = img.toJPEG(93).toString("base64");
+      for (let i = 0; i < jpg.length; i += 4000) console.log("PROFILE_IMAGE_" + label + " " + jpg.slice(i, i + 4000));
+    };
+
+    await until("document.querySelector('main h1')?.textContent === 'Dashboard' && document.body.innerText.includes('Meadow')");
+    report.firstViewMs = elapsed();
+    await wait(900);
+    report.dashboardMiB = rss();
+    const before = elapsed();
+    await run("location.hash = '#/analytics'; void 0");
+    await until("document.querySelector('main')?.textContent.includes('12000 tracked profiles')");
+    report.analyticsMs = elapsed() - before;
+    await wait(600);
+    report.analyticsMiB = rss();
+    report.repeat = await run(`(async () => {
+      const start = performance.now();
+      const read = window.context.getAnalyticsSnapshot || window.context.getAnalyticsData;
+      const result = await read('sample');
+      const ms = Math.round(performance.now() - start);
+      if (!result.success) throw new Error('Failure during repeat analytics read');
+      return { ms, bytes: new TextEncoder().encode(JSON.stringify(result.data)).length };
+    })()`);
+    console.log("PROFILE_RESULT " + JSON.stringify(report));
+    if (iteration === 0) {
+      await run("location.hash = '#/servers/sample?start=true'; void 0");
+      await until("document.querySelector('[role=alertdialog]')");
+      await wait(450);
+      await capture("eula", "[role=alertdialog]");
+      await run("Array.from(document.querySelectorAll('[role=alertdialog] button')).find(el=>el.textContent === 'Cancel').click()");
+      await wait(320);
+      await run("Array.from(document.querySelectorAll('main [role=tab]')).find(el=>el.textContent==='Settings').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}))");
+      await until("document.body.innerText.includes('Save Performance Settings')");
+      await run("Array.from(document.querySelectorAll('main button')).find(el=>el.textContent.includes('Save Performance Settings')).click()");
+      await until("document.querySelector('[aria-label=\"Dismiss saved settings message\"]')");
+      await wait(420);
+      await capture("saved", "[role=alert]:has(button),[role=status]:has(button)");
+    }
+  }
+
+  app.once("browser-window-created", (_event, window) => {
+    window.webContents.session.webRequest.onBeforeRequest({ urls: ["http://*/*", "https://*/*"] }, (_, done) => done({ cancel: true }));
+    window.webContents.once("did-finish-load", () => {
+      measure(window).then(() => app.exit(0), err => { console.error(err); app.exit(1); });
+    });
+  });
+  require(path.resolve(__dirname, "../out/main/index.js"));
+}

@@ -1,0 +1,25 @@
+name: Desktop profile
+on:
+  push:
+    branches: [perf/startup-analytics-spacing]
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Install locked dependencies
+        run: npm ci
+      - name: Identify the local font package
+        run: |
+          npm view @fontsource-variable/inter@latest version dist.tarball dist.integrity license --json
+      - run: npm run build
+      - run: xvfb-run -a node scripts/profile-desktop.cjs
