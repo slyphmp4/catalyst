@@ -48,6 +48,10 @@ jobs:
         run: npm run typecheck
       - name: Run unit and regression tests
         run: npm run test:unit -- --run
+      - name: Verify real Modrinth installations and downloads
+        env:
+          CATALYST_MODRINTH_LIVE_TEST: '1'
+        run: npm run test:unit -- --run src/renderer/src/__test__/modrinth-live.test.ts
       - name: Verify extraction of genuine Temurin JDK archives
         if: runner.os == 'Linux'
         shell: bash
