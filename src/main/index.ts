@@ -1,3 +1,5 @@
+import { acquireServerLifecycleLock } from "./lib/server-lifecycle-lock";
+import { assertNoPendingRestore } from "./lib/restore-guard";
 import { app, shell, BrowserWindow, ipcMain, dialog, type IpcMainInvokeEvent, type IpcMainEvent, type WebContents } from "electron";
 import { pathToFileURL } from "url";
 import { isTrustedRendererUrl } from "./lib/renderer-trust";
@@ -583,15 +585,29 @@ app.whenReady().then(() => {
   });
 
   handleTrusted("installModrinthProject", async (_event, id: string, request) => {
-    const server = await getServer(id);
-    if (!server) return { success: false, error: "Server not found" };
-    return installModrinthProject(server.serverPath, request);
+    const release = acquireServerLifecycleLock(id);
+    if (!release) return { success: false, error: "Another server operation is in progress" };
+    try {
+      const server = await getServer(id);
+      if (!server) return { success: false, error: "Server not found" };
+      await assertNoPendingRestore(server.serverPath);
+      return await installModrinthProject(server.serverPath, request);
+    } catch (error) {
+      return { success: false, error: error instanceof Error ? error.message : String(error) };
+    } finally { release(); }
   });
 
   handleTrusted("updateModrinthInstall", async (_event, id: string, request) => {
-    const server = await getServer(id);
-    if (!server) return { success: false, updated: false, error: "Server not found" };
-    return updateModrinthInstall(server.serverPath, request);
+    const release = acquireServerLifecycleLock(id);
+    if (!release) return { success: false, updated: false, error: "Another server operation is in progress" };
+    try {
+      const server = await getServer(id);
+      if (!server) return { success: false, updated: false, error: "Server not found" };
+      await assertNoPendingRestore(server.serverPath);
+      return await updateModrinthInstall(server.serverPath, request);
+    } catch (error) {
+      return { success: false, updated: false, error: error instanceof Error ? error.message : String(error) };
+    } finally { release(); }
   });
 
   handleTrusted("checkForUpdates", () => {
@@ -599,9 +615,16 @@ app.whenReady().then(() => {
   });
 
   handleTrusted("removeModrinthInstall", async (_event, id: string, projectId: string) => {
-    const server = await getServer(id);
-    if (!server) return { success: false, error: "Server not found" };
-    return removeModrinthInstall(server.serverPath, projectId);
+    const release = acquireServerLifecycleLock(id);
+    if (!release) return { success: false, error: "Another server operation is in progress" };
+    try {
+      const server = await getServer(id);
+      if (!server) return { success: false, error: "Server not found" };
+      await assertNoPendingRestore(server.serverPath);
+      return await removeModrinthInstall(server.serverPath, projectId);
+    } catch (error) {
+      return { success: false, error: error instanceof Error ? error.message : String(error) };
+    } finally { release(); }
   });
 
   handleTrusted("openExternal", async (_event, url: string) => {

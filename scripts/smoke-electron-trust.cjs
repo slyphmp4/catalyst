@@ -1,0 +1,74 @@
+// Run the actual compiled main and preload in a disposable Electron process.
+const { app, BrowserWindow } = require("electron");
+const fs = require("node:fs");
+const path = require("node:path");
+const os = require("node:os");
+const assert = require("node:assert/strict");
+
+const root = path.resolve(__dirname, "..");
+const profile = fs.mkdtempSync(path.join(os.tmpdir(), "catalyst-electron-smoke-"));
+app.setPath("userData", profile);
+delete process.env.ELECTRON_RENDERER_URL;
+
+let completed = false;
+function finish(code, error) {
+  if (completed) return;
+  completed = true;
+  clearTimeout(timer);
+  if (error) console.error(error);
+  try { fs.rmSync(profile, { recursive: true, force: true }); } catch { /* OS may still hold profile files */ }
+  app.exit(code);
+}
+const timer = setTimeout(() => finish(1, new Error("Electron smoke test timed out")), 60_000);
+
+async function verify(window) {
+  const contents = window.webContents;
+  const state = await contents.executeJavaScript("window.context.getWindowState()");
+  assert.equal(typeof state.isMaximized, "boolean");
+  assert.deepEqual(await contents.executeJavaScript("window.context.appReady()"), { ready: true });
+  assert.equal(await contents.executeJavaScript("typeof require"), "undefined");
+  console.log("Trusted application preload and IPC verified");
+
+  const initial = contents.getURL().split("#")[0];
+  await contents.executeJavaScript("location.hash = '#/servers'; void 0");
+  assert.equal(contents.getURL().split("#")[0], initial);
+  assert.equal(typeof (await contents.executeJavaScript("window.context.getWindowState()")).isMaximized, "boolean");
+  console.log("Hash-router IPC verified");
+
+  // A non-registered WebContents with the same preload must still be denied.
+  const untrusted = new BrowserWindow({
+    show: false,
+    webPreferences: {
+      preload: path.join(root, "out", "preload", "index.js"),
+      sandbox: true, contextIsolation: true, nodeIntegration: false
+    }
+  });
+  try {
+    await untrusted.loadURL("data:text/html,<html><body>Untrusted smoke fixture</body></html>");
+    const result = await untrusted.webContents.executeJavaScript(
+      "window.context.getWindowState().then(() => ({ allowed: true }), error => ({ allowed: false, message: String(error) }))"
+    );
+    assert.equal(result.allowed, false);
+    assert.match(result.message, /Untrusted IPC sender/);
+    console.log("Unregistered renderer IPC rejected");
+  } finally { untrusted.destroy(); }
+
+  // This navigation is initiated by the renderer (not a privileged loadURL call).
+  await contents.executeJavaScript("location.href = 'data:text/html,unexpected'; void 0");
+  await new Promise(resolve => setTimeout(resolve, 300));
+  assert.equal(contents.getURL().split("#")[0], initial);
+  assert.equal(typeof (await contents.executeJavaScript("window.context.getWindowState()")).isMaximized, "boolean");
+  console.log("Unexpected document navigation blocked");
+}
+
+app.once("browser-window-created", (_event, window) => {
+  window.webContents.once("did-finish-load", () => {
+    void verify(window).then(() => finish(0), error => finish(1, error));
+  });
+  window.webContents.on("render-process-gone", (_event, details) => finish(1, new Error("Renderer exited: " + JSON.stringify(details))));
+  window.webContents.on("did-fail-load", (_event, code, description, _url, isMainFrame) => {
+    if (isMainFrame && code !== -3) finish(1, new Error("Renderer load failed: " + description));
+  });
+});
+try { require(path.join(root, "out", "main", "index.js")); }
+catch (error) { finish(1, error); }
