@@ -48,17 +48,13 @@ export function Tooltip({
           key="dither-tooltip"
           initial={{
             opacity: 0,
-            x: "-50%",
-            y: "-115%",
-            top: chart.tooltipTop,
-            left: chart.tooltipLeft,
+            x: chart.tooltipLeft,
+            y: chart.tooltipTop,
           }}
           animate={{
             opacity: 1,
-            x: "-50%",
-            y: "-115%",
-            top: chart.tooltipTop,
-            left: chart.tooltipLeft,
+            x: chart.tooltipLeft,
+            y: chart.tooltipTop,
           }}
           exit={{ opacity: 0 }}
           transition={{
@@ -67,11 +63,11 @@ export function Tooltip({
             damping: 38,
             mass: 0.6,
           }}
-          className={cn(
-            "pointer-events-none absolute z-10 rounded-md border px-2 py-1 shadow-sm",
-            VARIANT[variant]
-          )}
+          className="pointer-events-none absolute left-0 top-0 z-10"
+          style={{ width: "max-content", maxWidth: "100%" }}
         >
+          <div className={cn("rounded-md border px-2 py-1 shadow-sm", VARIANT[variant])}
+               style={{ transform: "translate(-50%, -115%)" }}>
           {heading && (
             <div className="mb-0.5 font-mono text-[10px] text-muted-foreground">
               {heading}
@@ -96,6 +92,7 @@ export function Tooltip({
                 </span>
               </div>
             ))}
+          </div>
           </div>
         </motion.div>
       )}

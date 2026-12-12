@@ -39,7 +39,7 @@ describe("backup restoration", () => {
       await fs.rename(a, b);
     })).rejects.toThrow("original server restored");
     expect(await fs.readFile(path.join(server, "world.dat"), "utf8")).toBe("old world");
-    expect(await fs.readdir(server)).toEqual(["backups", "world.dat"]);
+    expect((await fs.readdir(server)).sort()).toEqual(["backups", "world.dat"]);
   });
 
   test("retains original data when rollback also fails", async () => {

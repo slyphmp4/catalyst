@@ -36,4 +36,31 @@ describe("Catalyst app shell", () => {
 
     expect(screen.getByRole("status", { name: /loading/i })).toBeInTheDocument();
   });
+
+  test("cancels a scheduled splash transition when the app unmounts", async () => {
+    cleanup();
+    vi.mocked(window.context.appReady).mockResolvedValueOnce({ ready: true });
+    const mounted = render(<App />);
+    await act(async () => {});
+    mounted.unmount();
+    await act(async () => { vi.advanceTimersByTime(3000); });
+    expect(window.context.setAlwaysOnTop).not.toHaveBeenCalledWith(false);
+    expect(window.context.resizeWindow).not.toHaveBeenCalled();
+  });
+
+  test("ignores a readiness response arriving after unmount", async () => {
+    cleanup();
+    let ready!: (value: { ready: boolean }) => void;
+    vi.mocked(window.context.appReady).mockImplementationOnce(() => new Promise(resolve => { ready = resolve; }));
+    const mounted = render(<App />);
+    mounted.unmount();
+    await act(async () => {
+      ready({ ready: true });
+      await Promise.resolve();
+      vi.advanceTimersByTime(3000);
+    });
+    expect(window.context.setAlwaysOnTop).not.toHaveBeenCalledWith(false);
+    expect(window.context.resizeWindow).not.toHaveBeenCalled();
+  });
+
 });

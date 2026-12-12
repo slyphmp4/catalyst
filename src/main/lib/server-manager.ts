@@ -1,3 +1,4 @@
+import { acquireServerLifecycleLock } from "./server-lifecycle-lock";
 import { app, BrowserWindow, dialog } from "electron";
 import os from "os";
 import path from "path";
@@ -20,6 +21,9 @@ import { getRequiredJavaVersion, ensureJavaInstalled } from "./java-manager";
 import {
   isPathWithin,
   resolveSafeServerPath,
+  renameWithoutOverwrite,
+  assertRegularServerFile,
+  copyWithoutOverwrite,
   sanitizeDownloadFileName,
 } from "./safety";
 
@@ -889,6 +893,8 @@ export async function getServers(): Promise<ServerRecord[]> {
 export async function deleteServer(
   serverId: string
 ): Promise<{ success: boolean; error?: string }> {
+  const release = acquireServerLifecycleLock(serverId);
+  if (!release) return { success: false, error: "Another server operation is in progress" };
   try {
     const servers = await loadServerList();
     const server = servers.find((s) => s.id === serverId);
@@ -900,11 +906,7 @@ export async function deleteServer(
       return { success: false, error: "Stop the server before deleting it" };
     }
 
-    try {
-      await fs.rm(server.serverPath, { recursive: true, force: true });
-    } catch {
-      // Log but don't fail if folder removal fails
-    }
+    await fs.rm(server.serverPath, { recursive: true, force: true });
 
     const updated = servers.filter((s) => s.id !== serverId);
     await saveServerList(updated);
@@ -913,7 +915,7 @@ export async function deleteServer(
   } catch (err) {
     const errorMessage = err instanceof Error ? err.message : "Unknown error";
     return { success: false, error: errorMessage };
-  }
+  } finally { release(); }
 }
 
 export async function getServer(id: string): Promise<ServerRecord | null> {
@@ -1174,7 +1176,11 @@ export async function listServerFiles(
     for (const entry of entries) {
       const fullPath = path.join(targetPath, entry.name);
       try {
-        const stat = await fs.stat(fullPath);
+        const stat = await fs.lstat(fullPath);
+        if (stat.isSymbolicLink() || (!stat.isDirectory() && !stat.isFile()) ||
+            (stat.isFile() && stat.nlink > 1)) continue;
+        // A filename that cannot be opened safely must not appear as an actionable entry.
+        sanitizeDownloadFileName(entry.name);
         result.push({
           name: entry.name,
           isDirectory: entry.isDirectory(),
@@ -1214,10 +1220,7 @@ export async function readServerFile(
   }
 
   try {
-    const stat = await fs.stat(targetPath);
-    if (stat.isDirectory()) {
-      return { success: false, error: "Cannot read a directory" };
-    }
+    const stat = await assertRegularServerFile(targetPath);
     if (stat.size > MAX_FILE_READ_SIZE) {
       return { success: false, error: "File too large to edit (> 2 MB)" };
     }
@@ -1248,6 +1251,11 @@ export async function writeServerFile(
   try {
     if (Buffer.byteLength(content, "utf-8") > MAX_FILE_READ_SIZE) {
       return { success: false, error: "File too large to edit (> 2 MB)" };
+    }
+    try {
+      await assertRegularServerFile(targetPath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
     await fs.writeFile(targetPath, content, "utf-8");
     return { success: true };
@@ -1307,14 +1315,15 @@ export async function renameServerFile(
     
     // Calculate new path based on the directory of the old path
     const dir = path.dirname(oldPath);
-    const newPath = path.join(dir, safeNewName);
-
-    if (!isPathWithin(newPath, serverRoot) || newPath === serverRoot) {
+    let newPath: string;
+    try {
+        newPath = resolveSafeServerPath(serverRoot, path.relative(serverRoot, path.join(dir, safeNewName)));
+    } catch {
         return { success: false, error: "Access denied" };
     }
 
     try {
-        await fs.rename(oldPath, newPath);
+        await renameWithoutOverwrite(oldPath, newPath);
         return { success: true };
     } catch (err) {
         const msg = err instanceof Error ? err.message : "Unknown error";
@@ -1348,23 +1357,15 @@ export async function copyServerFile(
     
     // Calculate new path based on the directory of the old path
     const dir = path.dirname(sourcePath);
-    const destPath = path.join(dir, safeNewName);
-
-    if (!isPathWithin(destPath, serverRoot) || destPath === serverRoot) {
+    let destPath: string;
+    try {
+        destPath = resolveSafeServerPath(serverRoot, path.relative(serverRoot, path.join(dir, safeNewName)));
+    } catch {
         return { success: false, error: "Access denied" };
     }
 
     try {
-        // Recursive copy if it's a folder? cp is strictly experimental in Node 16.
-        // But many servers run newer Node. Electron typically runs newer Node.
-        // fs.cp is available since Node 16.7.0.
-        // Let's assume it works or use copyFile for files.
-        const stat = await fs.stat(sourcePath);
-        if (stat.isDirectory()) {
-             await fs.cp(sourcePath, destPath, { recursive: true });
-        } else {
-             await fs.copyFile(sourcePath, destPath);
-        }
+        await copyWithoutOverwrite(sourcePath, destPath);
         return { success: true };
     } catch (err) {
         const msg = err instanceof Error ? err.message : "Unknown error";

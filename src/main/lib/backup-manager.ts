@@ -13,7 +13,7 @@ import { BackupEntry } from '@shared/types';
 import { getServer, updateServerSettings, getServers } from './server-manager';
 import { WebContents } from 'electron';
 import { isRunning } from './server-runner';
-import { isPathWithin, sanitizeDownloadFileName } from './safety';
+import { isPathWithin, resolveSafeServerPath, sanitizeDownloadFileName, renameWithoutOverwrite, assertRegularServerFile } from './safety';
 import { acquireServerLifecycleLock } from './server-lifecycle-lock';
 import { replaceServerFiles } from './backup-restore';
 
@@ -30,7 +30,6 @@ interface BackupStatus {
 
 type ActiveBackup = {
   worker: Worker;
-  zipPath: string;
   webContents?: WebContents;
   cancelled: boolean;
 };
@@ -79,7 +78,10 @@ export async function createBackup(
   if (activeRestores.has(serverId)) {
     return { success: false, error: 'A restore is in progress for this server' };
   }
-  return createBackupInternal(serverId, name, webContents, type);
+  const release = acquireServerLifecycleLock(serverId);
+  if (!release) return { success: false, error: 'Another server operation is in progress' };
+  try { return await createBackupInternal(serverId, name, webContents, type); }
+  finally { release(); }
 }
 
 async function createBackupInternal(
@@ -96,27 +98,26 @@ async function createBackupInternal(
   }
 
   backupReservations.add(serverId);
+  let stagingDirectory: string | undefined;
   try {
     const server = await getServer(serverId);
     if (!server) {
       return { success: false, error: 'Server not found' };
     }
 
-    const serverPath = server.serverPath;
-    if (!serverPath || !fs.existsSync(serverPath)) {
-      return { success: false, error: 'Server path is invalid or missing' };
-    }
-
-    const backupsDir = path.join(serverPath, BACKUP_DIR_NAME);
-    if (!fs.existsSync(backupsDir)) {
-      fs.mkdirSync(backupsDir, { recursive: true });
-    }
+    const serverPath = path.resolve(server.serverPath);
+    const backupsDir = resolveSafeServerPath(serverPath, BACKUP_DIR_NAME);
+    await fs.promises.mkdir(backupsDir, { recursive: true });
+    const backupsStat = await fs.promises.lstat(backupsDir);
+    if (!backupsStat.isDirectory() || backupsStat.isSymbolicLink()) throw new Error('Invalid backup directory');
 
     const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
     const displayName = name?.trim() || (type === 'auto' ? 'Automatic Backup' : 'Manual Backup');
-    const safeName = name?.trim() ? name.replace(/[^a-zA-Z0-9-_]/g, '_') : type;
-    const filename = `backup-${timestamp}-${safeName}.zip`;
+    const safeName = name?.trim() ? name.replace(/[^a-zA-Z0-9-_]/g, '_').slice(0, 100) : type;
+    const filename = sanitizeDownloadFileName(`backup-${timestamp}-${safeName}.zip`);
     const zipPath = path.join(backupsDir, filename);
+    stagingDirectory = await fs.promises.mkdtemp(path.join(backupsDir, '.catalyst-backup-'));
+    const stagedZip = path.join(stagingDirectory, 'archive.zip');
 
     backupStatuses.set(serverId, {
       serverId,
@@ -128,91 +129,61 @@ async function createBackupInternal(
     sendProgress(webContents, serverId, { percent: 0, stage: 'calculating' });
 
     return await new Promise((resolve) => {
-      let settled = false;
       const worker = new Worker(path.join(__dirname, 'backup-worker.js'), {
-        workerData: {
-          serverPath,
-          backupsDir,
-          zipPath,
-          filename,
-          name: displayName,
-          type,
-          excludeDir: backupsDir
-        }
+        workerData: { serverPath, zipPath: stagedZip, excludeDir: backupsDir }
       });
+      const active: ActiveBackup = { worker, webContents, cancelled: false };
+      activeBackups.set(serverId, active);
+      let completion: { size: number } | undefined;
+      let failure: string | undefined;
+      let exited = false;
 
-      activeBackups.set(serverId, { worker, zipPath, webContents, cancelled: false });
-
-      const settle = async (result: { success: boolean; error?: string; backup?: BackupEntry; started?: boolean }) => {
-        if (settled) return;
-        settled = true;
-        activeBackups.delete(serverId);
-        backupStatuses.delete(serverId);
-        if (!result.success) {
-          await fs.promises.rm(zipPath, { force: true }).catch(() => {});
-        }
-        resolve(result);
+      const notify = (channel: string, data: unknown) => {
+        try {
+          if (webContents && !webContents.isDestroyed()) webContents.send(channel, data);
+        } catch { /* A closed renderer must not change backup outcome. */ }
       };
 
       worker.on('message', (message: { type: string; data: any }) => {
+        if (exited || active.cancelled) return;
         if (message.type === 'progress') {
-          sendProgress(webContents, serverId, {
-            percent: message.data.percent,
-            stage: message.data.stage,
-            processedFiles: message.data.processedFiles,
-            totalFiles: message.data.totalFiles
-          });
-          return;
+          try { sendProgress(webContents, serverId, message.data); } catch { /* renderer closed */ }
+        } else if (message.type === 'error') {
+          failure = message.data?.message ?? 'Backup failed';
+        } else if (message.type === 'complete') {
+          completion = message.data;
         }
+      });
 
-        if (message.type === 'log') {
-          console.log(message.data);
-          return;
-        }
+      worker.on('error', error => { failure = error.message; });
 
-        if (message.type === 'error') {
-          const errorMessage = message.data?.message ?? 'Backup failed';
-          if (webContents && !webContents.isDestroyed()) {
-            webContents.send('backupProgress', { serverId, percent: -1, error: errorMessage });
+      // Wait for the worker to stop before publishing or cleaning up its files.
+      worker.once('exit', async code => {
+        exited = true;
+        activeBackups.delete(serverId);
+        backupStatuses.delete(serverId);
+        try {
+          if (active.cancelled) throw new Error('Backup cancelled');
+          if (failure || code !== 0 || !completion) {
+            throw new Error(failure ?? `Backup worker exited without completion (code ${code})`);
           }
-          void settle({ success: false, error: errorMessage });
-          return;
-        }
-
-        if (message.type === 'complete') {
+          const stat = await assertRegularServerFile(stagedZip);
+          if (!Number.isSafeInteger(completion.size) || completion.size !== stat.size || stat.size === 0) {
+            throw new Error('Backup worker produced an invalid archive');
+          }
+          await renameWithoutOverwrite(stagedZip, zipPath);
           const backup: BackupEntry = {
-            name: displayName,
-            filename,
-            path: zipPath,
-            size: message.data.size,
-            createdAt: new Date().toISOString(),
-            type
+            name: displayName, filename, path: zipPath, size: stat.size,
+            createdAt: new Date().toISOString(), type
           };
-
-          if (webContents && !webContents.isDestroyed()) {
-            webContents.send('rendererLog', {
-              message: 'Backup completed',
-              data: { filename, size: message.data.size }
-            });
-            webContents.send('backupCompleted', { serverId, backup });
-          }
-
-          void settle({ success: true, started: true, backup });
+          notify('backupProgress', { serverId, percent: 100, stage: 'complete' });
+          notify('backupCompleted', { serverId, backup });
+          resolve({ success: true, started: true, backup });
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          notify('backupProgress', { serverId, percent: -1, error: message });
+          resolve({ success: false, error: message });
         }
-      });
-
-      worker.on('error', (error) => {
-        void settle({ success: false, error: error.message });
-      });
-
-      worker.on('exit', (code) => {
-        if (settled) return;
-        const active = activeBackups.get(serverId);
-        if (active?.cancelled) {
-          void settle({ success: false, error: 'Backup cancelled' });
-          return;
-        }
-        void settle({ success: false, error: `Backup worker exited without completion (code ${code})` });
       });
     });
 
@@ -231,6 +202,7 @@ async function createBackupInternal(
     
     return { success: false, error: errorMessage };
   } finally {
+    if (stagingDirectory) await fs.promises.rm(stagingDirectory, { recursive: true, force: true }).catch(console.warn);
     backupReservations.delete(serverId);
   }
 }
@@ -242,9 +214,8 @@ export function cancelBackup(serverId: string): boolean {
   const active = activeBackups.get(serverId);
   if (active) {
     active.cancelled = true;
-    void active.worker.terminate().finally(() => {
-      fs.rmSync(active.zipPath, { force: true });
-    });
+    // Exit handler owns cleanup; cancellation must not race publication.
+    void active.worker.terminate().catch(error => console.warn('[BACKUP] Could not terminate worker:', error));
     if (active.webContents && !active.webContents.isDestroyed()) {
       active.webContents.send('backupProgress', {
         serverId,
@@ -275,17 +246,22 @@ export async function getBackups(serverId: string): Promise<BackupEntry[]> {
   const server = await getServer(serverId);
   if (!server) return [];
 
-  const backupsDir = path.join(server.serverPath, BACKUP_DIR_NAME);
-  if (!fs.existsSync(backupsDir)) return [];
+  let backupsDir: string;
+  try {
+    backupsDir = resolveSafeServerPath(server.serverPath, BACKUP_DIR_NAME);
+    const stat = await fs.promises.lstat(backupsDir);
+    if (!stat.isDirectory() || stat.isSymbolicLink()) return [];
+  } catch { return []; }
 
-  const files = fs.readdirSync(backupsDir);
+  const files = await fs.promises.readdir(backupsDir);
   const backups: BackupEntry[] = [];
 
   for (const file of files) {
     if (!file.endsWith('.zip')) continue;
     try {
       const filePath = path.join(backupsDir, file);
-      const stat = fs.statSync(filePath);
+      sanitizeDownloadFileName(file);
+      const stat = await assertRegularServerFile(filePath);
 
       let type: 'manual' | 'auto' = 'manual';
       let name = file;
@@ -325,35 +301,20 @@ export async function getBackups(serverId: string): Promise<BackupEntry[]> {
 }
 
 export async function deleteBackup(serverId: string, filename: string): Promise<{ success: boolean; error?: string }> {
-  const server = await getServer(serverId);
-  if (!server) return { success: false, error: 'Server not found' };
-
-  let safeFilename: string;
+  const release = acquireServerLifecycleLock(serverId);
+  if (!release) return { success: false, error: 'Another server operation is in progress' };
   try {
-    safeFilename = sanitizeDownloadFileName(filename);
-  } catch {
-    return { success: false, error: 'Invalid filename' };
-  }
-
-  const backupsDir = path.join(server.serverPath, BACKUP_DIR_NAME);
-  const filePath = path.join(backupsDir, safeFilename);
-
-  // Double-check resolved path is within backups directory
-  const resolvedPath = path.resolve(filePath);
-  const resolvedBackupsDir = path.resolve(backupsDir);
-  if (!isPathWithin(resolvedPath, resolvedBackupsDir) || resolvedPath === resolvedBackupsDir) {
-    return { success: false, error: 'Access denied' };
-  }
-
-  try {
-    if (fs.existsSync(filePath)) {
-      fs.unlinkSync(filePath);
-      return { success: true };
-    }
-    return { success: false, error: 'File not found' };
-  } catch (e) {
-    return { success: false, error: e instanceof Error ? e.message : 'Unknown error' };
-  }
+    const server = await getServer(serverId);
+    if (!server) return { success: false, error: 'Server not found' };
+    const name = sanitizeDownloadFileName(filename);
+    if (!name.toLowerCase().endsWith('.zip')) throw new Error('Invalid backup filename');
+    const target = resolveSafeServerPath(server.serverPath, path.join(BACKUP_DIR_NAME, name));
+    await assertRegularServerFile(target);
+    await fs.promises.unlink(target);
+    return { success: true };
+  } catch (error) {
+    return { success: false, error: error instanceof Error ? error.message : 'Unknown error' };
+  } finally { release(); }
 }
 
 export async function restoreBackup(serverId: string, filename: string): Promise<{ success: boolean; error?: string }> {
@@ -374,6 +335,7 @@ export async function restoreBackup(serverId: string, filename: string): Promise
     if (isRunning(serverId)) return { success: false, error: 'Stop the server before restoring a backup' };
 
     const safeFilename = sanitizeDownloadFileName(filename);
+    if (!safeFilename.toLowerCase().endsWith('.zip')) throw new Error('Invalid backup filename');
     const serverPath = path.resolve(server.serverPath);
     const backupsDir = path.join(serverPath, BACKUP_DIR_NAME);
     const zipPath = path.join(backupsDir, safeFilename);
@@ -381,8 +343,7 @@ export async function restoreBackup(serverId: string, filename: string): Promise
       const stat = await fs.promises.lstat(directory);
       if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('Invalid server or backup directory');
     }
-    const zipStat = await fs.promises.lstat(zipPath);
-    if (!zipStat.isFile() || zipStat.isSymbolicLink()) throw new Error('Invalid backup file');
+    await assertRegularServerFile(zipPath);
 
     const zip = new AdmZip(zipPath);
     const entries = zip.getEntries();

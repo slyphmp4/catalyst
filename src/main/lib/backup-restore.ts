@@ -1,5 +1,6 @@
 import fs from "fs/promises";
 import path from "path";
+import { renameWithoutOverwrite } from "./safety";
 
 type Rename = (source: string, destination: string) => Promise<void>;
 
@@ -13,7 +14,7 @@ export async function replaceServerFiles(
   stagingPath: string,
   recoveryPath: string,
   preservedDirectory: string,
-  rename: Rename = fs.rename,
+  rename: Rename = renameWithoutOverwrite,
 ): Promise<void> {
   const isPreserved = (name: string) => name.toLowerCase() === preservedDirectory.toLowerCase();
   const staged = await fs.readdir(stagingPath);
