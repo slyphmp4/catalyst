@@ -32,6 +32,15 @@ async function verify(window) {
   assert.equal(await contents.executeJavaScript("typeof require"), "undefined");
   console.log("Trusted application preload and IPC verified");
 
+  const consoleCheck = await contents.executeJavaScript(`(async () => {
+    const initial = await window.context.readConsole("smoke", 101);
+    const pending = window.context.readConsole("smoke", 101, initial.cursor);
+    await window.context.releaseConsole(101);
+    return { initial, cancelled: (await pending) === null };
+  })()`);
+  assert.deepEqual(consoleCheck, { initial: { cursor: 0, lines: [] }, cancelled: true });
+  console.log("Console snapshot and pending read cancellation verified");
+
   const initial = contents.getURL().split("#")[0];
   await contents.executeJavaScript("location.hash = '#/servers'; void 0");
   assert.equal(contents.getURL().split("#")[0], initial);

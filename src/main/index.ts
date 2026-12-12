@@ -13,6 +13,7 @@ import { previewFabricInstall } from "./lib/modrinth";
 import { getRequiredJavaVersion } from "./lib/java-manager";
 import type { FabricRuntime } from "./lib/fabric-mod-compatibility";
 import { updateFabricLoader } from "./lib/server-manager";
+import { consoleLog } from "./lib/console-log";
 import { startServerTunnel } from "./lib/server-runner";
 import { join } from "path";
 import { electronApp, is } from "@electron-toolkit/utils";
@@ -254,6 +255,11 @@ function createWindow(): void {
   const rendererFile = join(__dirname, "../renderer/index.html");
   const expectedUrl = devUrl || pathToFileURL(rendererFile).href;
   trustedRenderers.set(mainWindow.webContents, expectedUrl);
+  const windowId = mainWindow.webContents.id;
+  const releaseConsole = () => consoleLog.release(windowId);
+  mainWindow.webContents.on("did-navigate", releaseConsole);
+  mainWindow.webContents.on("render-process-gone", releaseConsole);
+  mainWindow.webContents.once("destroyed", releaseConsole);
 
   // The renderer uses hash routing. Remote documents must never inherit its preload bridge.
   const guardNavigation = (event: Electron.Event, url: string) => {
@@ -427,7 +433,9 @@ app.whenReady().then(() => {
     } else if (mainWindow) {
       await refreshServerStatuses(mainWindow);
     }
-    return deleteServer(serverId);
+    const result = await deleteServer(serverId);
+    if (result.success) consoleLog.clear(serverId);
+    return result;
   });
 
   handleTrusted("getServer", async (_event, id: string) => {
@@ -464,8 +472,9 @@ app.whenReady().then(() => {
       }
       return restartServer(id, mainWindow);
     }
-    sendCommand(id, command);
-    return { success: true };
+    return sendCommand(id, command)
+      ? { success: true }
+      : { success: false, error: "Command not sent. Check that the server is running." };
   });
 
   handleTrusted("getVelocityProperties", async (_event, id:string) => {
@@ -594,6 +603,18 @@ app.whenReady().then(() => {
 
   handleTrusted("readServerFile", async (_event, serverId: string, relativePath: string) => {
     return readServerFile(serverId, relativePath);
+  });
+
+  handleTrusted("readConsole", (event, id: string, reader: number, after?: number) => {
+    if (typeof id !== "string" || !id || !Number.isSafeInteger(reader) ||
+        (after !== undefined && (!Number.isSafeInteger(after) || after < 0))) {
+      throw new Error("Invalid console request");
+    }
+    return consoleLog.read(event.sender.id, id, reader, after);
+  });
+
+  handleTrusted("releaseConsole", (event, reader: number) => {
+    if (Number.isSafeInteger(reader)) consoleLog.release(event.sender.id, reader);
   });
 
   handleTrusted("getServerLogs", async (_event, serverId: string) => {

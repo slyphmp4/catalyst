@@ -8,7 +8,6 @@ import {
   WindowControlFn,
   CreateServerFn,
   ServerCreationProgress,
-  ConsoleLine,
   ServerStatusUpdate,
   ServerStats,
   ServerProperty,
@@ -103,12 +102,9 @@ try {
     sendCommand: (id: string, command: string) =>
       ipcRenderer.invoke("sendCommand", id, command),
     getServerLogs: (serverId: string) => ipcRenderer.invoke("getServerLogs", serverId),
-    onConsoleOutput: (handler: (serverId: string, line: ConsoleLine) => void) => {
-      const listener = (_event: unknown, serverId: string, line: ConsoleLine) =>
-        handler(serverId, line);
-      ipcRenderer.on("consoleOutput", listener);
-      return () => ipcRenderer.removeListener("consoleOutput", listener);
-    },
+    readConsole: (serverId: string, reader: number, after?: number) =>
+      ipcRenderer.invoke("readConsole", serverId, reader, after),
+    releaseConsole: (reader: number) => ipcRenderer.invoke("releaseConsole", reader),
     onServerStatus: (handler: (update: ServerStatusUpdate) => void) => {
       const listener = (_event: unknown, update: ServerStatusUpdate) =>
         handler(update);
