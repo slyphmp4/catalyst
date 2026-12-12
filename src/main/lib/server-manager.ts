@@ -1,6 +1,7 @@
 import { acquireServerLifecycleLock, withServerLifecycleLock } from "./server-lifecycle-lock";
 import { assertNoPendingRestore } from "./restore-guard";
 import { fabricLoaderService, fabricVersionsFromJar } from "./fabric-loader-service";
+import { applyFabricLauncher, assertNoUnverifiedMods } from "./fabric-loader-update";
 import { app, BrowserWindow, dialog } from "electron";
 import os from "os";
 import path from "path";
@@ -864,6 +865,53 @@ export async function createServer(
     sendProgress({ stage: "error", message: errorMessage, percent: 0 });
     return { success: false, error: errorMessage };
   }
+}
+
+export async function updateFabricLoader(
+  serverId: string,
+  selection: string,
+  isActive: () => boolean
+): Promise<{ success: boolean; error?: string }> {
+  return withServerLifecycleLock(serverId, async () => {
+    const server = await getServer(serverId);
+    if (!server || server.framework !== "Fabric") throw new Error("Fabric server not found");
+    if (isActive() || server.status !== "Offline") throw new Error("Stop the server before changing its Fabric Loader");
+    if (!validateServerPath(server.serverPath) || path.resolve(server.serverPath) === path.resolve(SERVERS_DIR)) {
+      throw new Error("Invalid server directory");
+    }
+    await assertNoPendingRestore(server.serverPath);
+    const oldJar = server.jarFile;
+    if (!oldJar || !fabricVersionsFromJar(server.version, oldJar)) throw new Error("Unrecognized Fabric launcher; cannot update automatically");
+    const launcher = await fabricLoaderService.resolve(server.version, selection);
+    if (launcher.jarFile === oldJar) return { success: true };
+    await assertNoUnverifiedMods(server.serverPath);
+    const writeVersion = async (expectedJar: string, jar: string) => {
+      const records = await loadServerList();
+      const current = records.find(s => s.id === serverId);
+      if (!current || current.jarFile !== expectedJar || current.version !== server.version || current.status !== "Offline" || isActive()) {
+        throw new Error("Server state changed during Fabric update");
+      }
+      current.jarFile = jar;
+      Object.assign(current, fabricVersionsFromJar(current.version, jar));
+      await saveServerList(records);
+    };
+    await applyFabricLauncher({
+      root: server.serverPath,
+      oldJar, launcher,
+      oldScript: generateStartBat(server.ramMB, oldJar),
+      newScript: generateStartBat(server.ramMB, launcher.jarFile),
+      persist: async () => {
+        await assertNoUnverifiedMods(server.serverPath);
+        await writeVersion(oldJar, launcher.jarFile);
+      },
+      rollbackMetadata: async () => {
+        const current = await getServer(serverId);
+        if (current?.jarFile === oldJar) return;
+        await writeVersion(launcher.jarFile, oldJar);
+      },
+    });
+    return { success: true };
+  });
 }
 
 export async function getServers(): Promise<ServerRecord[]> {

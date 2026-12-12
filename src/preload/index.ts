@@ -81,6 +81,8 @@ try {
       ipcRenderer.invoke("listServerVersions", platform),
     listFabricLoaders: (version: string): Promise<import("@shared/types").FabricLoaderCatalog> =>
       ipcRenderer.invoke("listFabricLoaders", version),
+    updateFabricLoader: (id: string, selection: string): Promise<{ success: boolean; error?: string }> =>
+      ipcRenderer.invoke("updateFabricLoader", id, selection),
     createServer: (params: Parameters<CreateServerFn>[0]) =>
       ipcRenderer.invoke("createServer", params),
     getServers: () => ipcRenderer.invoke("getServers"),

@@ -1,6 +1,7 @@
 import { useState, useEffect, useMemo, useCallback, useRef, type ReactNode } from "react"
 import { AnalyticsTab } from "@/components/AnalyticsTab"
 import { ConsoleTab } from "@/components/ConsoleTab"
+import { FabricLoaderSettings } from "@/components/FabricLoaderSettings"
 import { useParams, useNavigate, useSearchParams } from "react-router-dom"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -3352,6 +3353,13 @@ export function ServerDetailPage() {
                                 </AlertAction>
                              </Alert>
                         </div>
+                    )}
+
+                    {server.framework === "Fabric" && (
+                        <FabricLoaderSettings key={server.id} server={server} onUpdated={async () => {
+                            setServer(await window.context.getServer(server.id))
+                            await refreshServers()
+                        }} />
                     )}
 
                     {/* Section: General */}

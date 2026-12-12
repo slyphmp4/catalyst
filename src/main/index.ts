@@ -5,6 +5,7 @@ import { pathToFileURL } from "url";
 import { isTrustedRendererUrl } from "./lib/renderer-trust";
 import { listServerVersions } from "./lib/server-version-catalog";
 import { fabricLoaderService } from "./lib/fabric-loader-service";
+import { updateFabricLoader } from "./lib/server-manager";
 import { join } from "path";
 import { electronApp, is } from "@electron-toolkit/utils";
 
@@ -381,6 +382,10 @@ app.whenReady().then(() => {
   // Server management IPC
   handleTrusted("listServerVersions", (_event, platform: string) => listServerVersions(platform));
   handleTrusted("listFabricLoaders", (_event, version: string) => fabricLoaderService.list(version));
+  handleTrusted("updateFabricLoader", (_event, id: string, selection: string) => {
+    if (typeof id !== "string" || typeof selection !== "string") return { success: false, error: "Invalid Fabric update request" };
+    return updateFabricLoader(id, selection, () => isRunning(id) || isBackupInProgress(id));
+  });
 
   handleTrusted("createServer", async (_event, params: CreateServerParams) => {
     const mainWindow = BrowserWindow.getAllWindows()[0];
