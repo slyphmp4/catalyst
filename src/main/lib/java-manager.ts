@@ -2,11 +2,12 @@ import { app } from "electron";
 import path from "path";
 import fs from "fs/promises";
 import { createWriteStream, existsSync } from "fs";
-import { spawn, execFile, execFileSync } from "child_process";
+import { execFile, execFileSync } from "child_process";
 import https from "https";
 import AdmZip from "adm-zip";
 import crypto from "crypto";
 import { isPathWithin } from "./safety";
+import { extractRuntimeTar } from "./runtime-tar";
 
 const RUNTIMES_DIR = path.join(app.getPath("userData"), "runtimes");
 
@@ -14,8 +15,6 @@ const RUNTIMES_DIR = path.join(app.getPath("userData"), "runtimes");
 const DOWNLOAD_TIMEOUT_MS = 10 * 60 * 1000;
 /** Stall timeout: abort if no data received for 30 seconds */
 const DOWNLOAD_STALL_TIMEOUT_MS = 30 * 1000;
-/** Extraction timeout for tar: 5 minutes */
-const EXTRACTION_TIMEOUT_MS = 5 * 60 * 1000;
 
 // Map Minecraft versions to Java versions
 export function getRequiredJavaVersion(mcVersion: string): number {
@@ -330,43 +329,7 @@ function extractArchive(archivePath: string, destDir: string): Promise<void> {
     });
   }
 
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    const settle = (fn: () => void) => {
-      if (!settled) {
-        settled = true;
-        fn();
-      }
-    };
-
-    const proc = spawn("tar", ["-xzf", archivePath, "-C", destDir]);
-    let stderrOutput = "";
-    if (proc.stderr) {
-      proc.stderr.on("data", (data) => {
-        stderrOutput += data.toString();
-      });
-    }
-
-    const timer = setTimeout(() => {
-      proc.kill("SIGKILL");
-      settle(() => reject(new Error(`Extraction timed out after ${EXTRACTION_TIMEOUT_MS / 1000} seconds`)));
-    }, EXTRACTION_TIMEOUT_MS);
-
-    proc.on("close", (code) => {
-      clearTimeout(timer);
-      if (code === 0) {
-        settle(() => resolve());
-      } else {
-        const errMsg = stderrOutput.trim() ? `: ${stderrOutput.trim()}` : "";
-        settle(() => reject(new Error(`tar extraction failed with code ${code}${errMsg}`)));
-      }
-    });
-
-    proc.on("error", (err) => {
-      clearTimeout(timer);
-      settle(() => reject(new Error(`Failed to run tar: ${err.message}`)));
-    });
-  });
+  return extractRuntimeTar(archivePath, destDir);
 }
 
 async function findJdkHome(dir: string): Promise<string | null> {

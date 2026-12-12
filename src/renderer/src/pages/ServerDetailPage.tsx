@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useCallback, useRef, type MutableRefObject, type ReactNode } from "react"
+import { useState, useEffect, useMemo, useCallback, useRef, type ReactNode } from "react"
 import { AnalyticsTab } from "@/components/AnalyticsTab"
 import { ConsoleTab } from "@/components/ConsoleTab"
 import { useParams, useNavigate, useSearchParams } from "react-router-dom"
@@ -781,14 +781,6 @@ function formatGameVersions(versions: string[]) {
     return `${versions.slice(0, 4).join(", ")} +${versions.length - 4}`
 }
 
-function useLazyRef<T>(factory: () => T): MutableRefObject<T> {
-    const ref = useRef<T | null>(null)
-    if (ref.current === null) {
-        ref.current = factory()
-    }
-    return ref as MutableRefObject<T>
-}
-
 function supportsMinecraftVersion(version: ModrinthVersionOption, gameVersion: string) {
     return version.gameVersions.includes(gameVersion)
 }
@@ -987,10 +979,10 @@ export function ServerDetailPage() {
     const [modrinthVersionsError, setModrinthVersionsError] = useState<string | null>(null)
     const [selectedModrinthVersionId, setSelectedModrinthVersionId] = useState<string>("")
     const [showModrinthAlternates, setShowModrinthAlternates] = useState(false)
-    const modrinthDetailCacheRef = useLazyRef(() => new Map<string, ModrinthProjectDetails>())
-    const modrinthDetailRequestsRef = useLazyRef(() => new Map<string, Promise<ModrinthProjectDetails>>())
-    const modrinthVersionsCacheRef = useLazyRef(() => new Map<string, ModrinthVersionOption[]>())
-    const modrinthVersionRequestsRef = useLazyRef(() => new Map<string, Promise<ModrinthVersionOption[]>>())
+    const modrinthDetailCacheRef = useRef(new Map<string, ModrinthProjectDetails>())
+    const modrinthDetailRequestsRef = useRef(new Map<string, Promise<ModrinthProjectDetails>>())
+    const modrinthVersionsCacheRef = useRef(new Map<string, ModrinthVersionOption[]>())
+    const modrinthVersionRequestsRef = useRef(new Map<string, Promise<ModrinthVersionOption[]>>())
     const autoStartConsumedRef = useRef<string | null>(null)
 
     const [starting, setStarting] = useState(false)
@@ -1011,7 +1003,7 @@ export function ServerDetailPage() {
     }>>([])
 
     // Track all auto-clearing timeouts so they can be cleaned up on unmount
-    const timersRef = useLazyRef(() => new Set<ReturnType<typeof setTimeout>>())
+    const timersRef = useRef(new Set<ReturnType<typeof setTimeout>>())
     useEffect(() => {
         return () => {
             timersRef.current.forEach((t) => clearTimeout(t))
